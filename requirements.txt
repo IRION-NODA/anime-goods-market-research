@@ -1,1 +1,6 @@
-streamlit
+streamlit>=1.40
+pandas
+numpy
+plotly
+# 可选：安装后自动启用 M4 的卡方检验（品类 × IP 来源关联性检验）
+scipy
