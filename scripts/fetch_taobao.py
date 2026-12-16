@@ -9,8 +9,8 @@
 
 合规与口径：
     - 仅采集搜索结果页公开可见的商品卡片信息，样本用于课程描述性统计，不外推总体。
-    - 控制翻页节奏与延迟；遇到登录墙、滑块或风控验证时，脚本暂停，请在浏览器中
-      手动完成后回到终端按回车继续，脚本不自动绕过任何验证。
+    - 控制翻页节奏与延迟；遇到登录墙、滑块或风控验证时，脚本轮询等待你在浏览器中
+      手动完成，不自动绕过任何验证。
     - 销量以页面「xx人付款 / 已售xx」作为样本内销量代理，与真实成交口径可能存在差异。
 
 首次运行准备：
@@ -34,14 +34,99 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import quote, urlparse, parse_qs
 
-# 允许从项目根目录直接运行：把项目根加入 sys.path，以便复用 scripts/classify.py
+# 允许从项目根目录直接运行
 APP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(APP_DIR))
 
-try:
-    from scripts.classify import classify_category, classify_ip, parse_price, parse_sales
-except ImportError:  # 直接把 scripts 当目录运行时的兜底
-    from classify import classify_category, classify_ip, parse_price, parse_sales  # type: ignore
+# ---------------------------------------------------------------------------
+# 标题归并规则（与 my-app.py 口径一致，脚本自带、独立可运行）
+# ---------------------------------------------------------------------------
+CATEGORY_RULES: list[tuple[str, list[str]]] = [
+    ("手办", ["手办", "模型", "figure", "雕像", "拼装", "gk", "景品", "黏土人", "粘土人", "盒蛋"]),
+    ("毛绒", ["毛绒", "玩偶", "公仔", "棉花娃娃", "抱枕", "团子", "布偶", "挂件玩偶", "毛绒挂件", "娃包"]),
+    ("卡牌", ["卡牌", "小卡", "卡册", "卡套", "收藏卡", "抽卡", "集卡", "卡包", "拍立得卡"]),
+    ("纸制品", ["色纸", "明信片", "书签", "海报", "信笺", "信纸", "贴纸", "拍立得", "手账", "纸卡", "方卡", "镭射票", "票根"]),
+    ("亚克力制品", ["亚克力", "立牌", "挂件", "钥匙扣", "钥匙圈", "滴胶", "砖", "透卡", "亚克力砖", "挂饰", "徽章框", "吧唧托"]),
+    ("吧唧（徽章）", ["吧唧", "徽章", "胸针", "pin", "吧跡", "吧唧徽章"]),
+]
+OTHER_CATEGORY = "其他"
+
+DOMESTIC_IPS: list[str] = [
+    "原神", "崩坏：星穹铁道", "星穹铁道", "崩铁", "崩坏三", "崩坏3", "崩坏",
+    "明日方舟", "方舟", "光与夜之恋", "光夜", "第五人格", "第五", "恋与深空",
+    "恋与制作人", "世界之外", "未定事件簿", "王者荣耀", "蛋仔派对", "蛋仔",
+    "迷你世界", "绝区零", "zzz", "阴阳师", "平安京", "决战平安京", "闪耀暖暖",
+    "暖暖", "无限暖暖", "食物语", "花亦山", "绘旅人", "时空中的绘旅人",
+    "江南百景图", "非人哉", "时光代理人", "凹凸世界", "一人之下", "镇魂街",
+    "魔道祖师", "魔道", "天官赐福", "天官", "狐妖小红娘", "狐妖", "罗小黑",
+    "罗小黑战记", "灵笼", "雾山五行", "大理寺日志", "汉化日记", "茶啊二中",
+    "中国奇谭", "熊出没", "喜羊羊", "哪吒", "大圣归来", "画江湖", "镖人",
+]
+
+IMPORT_IPS: list[str] = [
+    "咒术回战", "咒术", "名侦探柯南", "柯南", "排球少年", "排球!!", "haikyuu",
+    "鬼灭之刃", "鬼灭", "蓝色监狱", "蓝锁", "blue lock", "间谍过家家",
+    "葬送的芙莉莲", "芙莉莲", "火影忍者", "火影", "海贼王", "one piece", "航海王",
+    "龙珠", "dragon ball", "初音未来", "vocaloid", "进击的巨人", "巨人",
+    "东京复仇者", "东复", "黑执事", "网球王子", "夏目友人帐", "夏目",
+    "魔卡少女樱", "百变小樱", "小樱", "钢之炼金术师", "我的英雄学院", "我英",
+    "东京喰种", "食尸鬼", "银魂", "我推的孩子", "偶像梦幻祭", "ensemble stars",
+    "刀剑乱舞", "文豪野犬", "文野", "家庭教师", "reborn", "黑子的篮球",
+    "黑篮", "free!", "弦音", "强风吹拂", "辉夜大小姐", "会长是女仆",
+]
+
+_PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+(?:\.[0-9]+)?)")
+_SALES_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|k|K)?\s*(?:人付款|人收货|人想买|付款|收货|已售|销量)")
+
+
+def _lower(text: str) -> str:
+    return (text or "").strip().lower()
+
+
+def classify_category(title: str) -> str:
+    t = _lower(title)
+    for category, keywords in CATEGORY_RULES:
+        for kw in keywords:
+            if kw.lower() in t:
+                return category
+    return OTHER_CATEGORY
+
+
+def classify_ip(title: str) -> str:
+    t = _lower(title)
+    for kw in DOMESTIC_IPS:
+        if kw.lower() in t:
+            return "国谷"
+    for kw in IMPORT_IPS:
+        if kw.lower() in t:
+            return "日谷"
+    return "未知"
+
+
+def parse_price(text: str) -> float | None:
+    if not text:
+        return None
+    m = _PRICE_RE.search(text)
+    if not m:
+        return None
+    try:
+        return round(float(m.group(1)), 2)
+    except ValueError:
+        return None
+
+
+def parse_sales(text: str) -> int | None:
+    if not text:
+        return None
+    m = _SALES_RE.search(text)
+    if not m:
+        return None
+    value = float(m.group(1))
+    unit = m.group(2)
+    if unit == "万":
+        value *= 10000
+    elif unit in ("千", "k", "K"):
+        value *= 1000
+    return int(round(value))
 
 # ---------------------------------------------------------------------------
 # CONFIG：按需修改
@@ -61,7 +146,7 @@ SORT = "sales"                 # sales=按销量综合；留空 "" 为综合排�
 CRAWL_TMALL = True             # 是否追加天猫结果（&tab=mall）
 HEADLESS = False              # 调试建议 False，便于观察页面与手动过验证
 DELAY_RANGE = (2.5, 5.0)       # 每页之间随机停顿（秒），降低触发风控概率
-DEBUG_SAVE_HTML = False        # 为 True 时把每页 HTML 存到 data/_debug_html/ 便于回调选择器
+DEBUG_SAVE_HTML = True         # 为 True 时把每页 HTML 存到 data/_debug_html/ 便于回调选择器
 
 DATA_DIR = APP_DIR / "data"
 RAW_FILE = DATA_DIR / "raw_goods.csv"
@@ -112,19 +197,23 @@ def _sleep_random() -> None:
 
 
 def _is_logged_in(context) -> bool:
-    """根据关键登录 Cookie 判断是否已登录；未登录返回 False。"""
+    """根据登录后才会写入的用户标识 Cookie（unb）判断；匿名 token 不算登录。"""
     names = {c["name"] for c in context.cookies()}
-    return bool({"cookie2", "_m_h5_tk", "unb", "sgcookie"} & names)
+    return "unb" in names
 
 
-def _wait_for_login(context, page) -> None:
-    """未登录时暂停，提示用户在浏览器中扫码，回车后继续。"""
+def _wait_for_login(context, page, timeout: int = 180) -> None:
+    """未登录时轮询等待扫码登录；检测到登录 Cookie 后自动继续，无需回终端回车。"""
     if _is_logged_in(context):
         return
-    print("\n[登录] 检测到尚未登录淘宝。请在打开的浏览器中扫码/登录，完成后回到本终端按回车继续……")
-    input("登录完成后按回车 > ")
-    if not _is_logged_in(context):
-        print("[警告] 仍未检测到登录 Cookie，搜索结果可能被登录墙拦截。")
+    print("[登录] 未检测到登录态，请在弹出的浏览器中扫码登录淘宝……")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(2)
+        if _is_logged_in(context):
+            print("[登录] 已检测到登录态，继续采集。")
+            return
+    print("[警告] 登录等待超时，继续尝试（结果可能被登录墙拦截）。")
 
 
 def _build_search_url(keyword: str, page_index: int, tmall: bool) -> str:
@@ -271,8 +360,8 @@ def main() -> None:
 
                 # 登录墙 / 风控检测
                 if page.locator('iframe[src*="login"]').count() > 0:
-                    print("  出现登录墙：请在浏览器中登录，完成后回车继续……")
-                    input("回车继续 > ")
+                    print("  出现登录墙：请在浏览器中登录，脚本将自动等待……")
+                    _wait_for_login(context, page, timeout=120)
 
                 if DEBUG_SAVE_HTML:
                     (DEBUG_DIR / f"{channel}_{kw}_{pg}.html".replace(r"[\\/:*?\"<>|]", "_")).write_text(
