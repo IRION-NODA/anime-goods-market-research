@@ -44,6 +44,10 @@ CLEAN_FILE = DATA_DIR / "clean_goods.csv"
 DEMO_FILE = DATA_DIR / "clean_goods_demo.csv"
 RAW_FILE = DATA_DIR / "raw_goods.csv"
 
+# 关键字段：任一为空即剔除；数值字段统一转数值
+KEY_COLS = ["品类", "价格", "销量", "IP来源"]
+SHOW_COLS = ["商品名称", "品类", "价格", "销量", "IP来源", "平台", "采集日期"]
+
 FIELD_DICT = pd.DataFrame(
     [
         ("商品名称", "文本", "标识与记录核对"),
@@ -73,12 +77,10 @@ GUZI_MARKET = pd.DataFrame(
 )
 
 # 二次元周边衍生市场长周期数据：前瞻产业研究院（转引自戴俊骋，2025）
-DERIVED_MARKET = pd.DataFrame(
-    {"年份": [2016, 2023], "规模_亿元": [53, 1024]}
-)
-DERIVED_CAGR = (DERIVED_MARKET["规模_亿元"].iloc[1] / DERIVED_MARKET["规模_亿元"].iloc[0]) ** (
-    1 / 7
-) - 1
+DERIVED_MARKET = pd.DataFrame({"年份": [2016, 2023], "规模_亿元": [53, 1024]})
+DERIVED_CAGR = (
+    DERIVED_MARKET["规模_亿元"].iloc[1] / DERIVED_MARKET["规模_亿元"].iloc[0]
+) ** (1 / 7) - 1
 
 # 品类结构报告口径：闲鱼 2025Q1（销量口径）
 CATEGORY_YUYU = pd.DataFrame(
@@ -112,12 +114,11 @@ SUPPLY_SIDE = pd.DataFrame(
     columns=["指标", "数值", "来源"],
 )
 
-
 # ----------------------------------------------------------------------------
 # 2. 商品数据：读取清洗结果，缺失时生成固定种子的示例数据
 # ----------------------------------------------------------------------------
+# 品类: (销量权重, 价格下界, 价格上界)
 CATEGORY_PROFILE = {
-    # 品类: (销量权重, 价格下界, 价格上界, 价格偏态参数)
     "吧唧（徽章）": (0.44, 12, 68),
     "纸制品": (0.18, 5, 35),
     "亚克力制品": (0.14, 18, 88),
@@ -128,65 +129,144 @@ CATEGORY_PROFILE = {
 DOMESTIC_IPS = ["原神", "崩坏：星穹铁道", "明日方舟", "光与夜之恋", "第五人格", "时光代理人", "非人哉"]
 IMPORT_IPS = ["咒术回战", "名侦探柯南", "排球少年", "鬼灭之刃", "蓝色监狱", "间谍过家家", "葬送的芙莉莲"]
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
+COLOR_ACTUAL, COLOR_FORECAST = "#4C78A8", "#A8C5E2"
 
 
 def _make_demo_goods(n: int = 240, seed: int = 42) -> pd.DataFrame:
     """生成固定随机种子的示例商品数据，用于在真实采集完成前跑通看板流程。"""
     rng = np.random.default_rng(seed)
 
-    cats = list(CATEGORY_PROFILE.keys())
-    weights = np.array([v[0] for v in CATEGORY_PROFILE.values()])
+    names = list(CATEGORY_PROFILE)
+    weights = np.array([v[0] for v in CATEGORY_PROFILE.values()], dtype=float)
     weights = weights / weights.sum()
-    cat_col = rng.choice(cats, size=n, p=weights)
+    cats = rng.choice(names, size=n, p=weights)
 
-    rows = []
-    for i, cat in enumerate(cat_col, start=1):
-        _, lo, hi = CATEGORY_PROFILE[cat]
-        # 对数正态分布放大长尾，贴合谷子"低价高频 + 少量高价"的价格形态
-        mu = np.log((lo + hi) / 2)
-        price = float(np.clip(rng.lognormal(mu, 0.45), lo, hi))
-        is_domestic = rng.random() < 0.57  # 样本内国谷商品数略占多数
-        if not is_domestic:
-            price = round(price * 1.12, 1)  # 日谷同品类价格整体略高，贴合报告的价格差异描述
-        ip_pool = DOMESTIC_IPS if is_domestic else IMPORT_IPS
-        ip = ip_pool[int(rng.integers(0, len(ip_pool)))]
-        sales = int(max(1, rng.gamma(1.6, 60)))
-        rows.append(
-            {
-                "商品名称": f"{ip} {cat} 周边",
-                "品类": cat,
-                "价格": round(price, 1),
-                "销量": sales,
-                "IP来源": "国谷" if is_domestic else "日谷",
-                "平台": PLATFORMS[int(rng.integers(0, len(PLATFORMS)))],
-                "采集日期": "2026-11-20",
-            }
-        )
-    return pd.DataFrame(rows)
+    lo = np.array([CATEGORY_PROFILE[c][1] for c in cats], dtype=float)
+    hi = np.array([CATEGORY_PROFILE[c][2] for c in cats], dtype=float)
+    # 对数正态分布放大长尾，贴合谷子"低价高频 + 少量高价"的价格形态
+    mu = np.log((lo + hi) / 2)
+    price = np.clip(rng.lognormal(mu, 0.45), lo, hi)
+
+    is_domestic = rng.random(n) < 0.57  # 样本内国谷商品数略占多数
+    # 日谷同品类价格整体略高，贴合报告的价格差异描述
+    price = np.where(is_domestic, price, price * 1.12)
+
+    ip = np.where(
+        is_domestic,
+        rng.choice(DOMESTIC_IPS, size=n),
+        rng.choice(IMPORT_IPS, size=n),
+    )
+    sales = np.maximum(1, rng.gamma(1.6, 60, size=n).astype(int))
+
+    return pd.DataFrame(
+        {
+            "商品名称": [f"{i} {c} 周边" for i, c in zip(ip, cats)],
+            "品类": cats,
+            "价格": np.round(price, 1),
+            "销量": sales,
+            "IP来源": np.where(is_domestic, "国谷", "日谷"),
+            "平台": rng.choice(PLATFORMS, size=n),
+            "采集日期": "2026-11-20",
+        }
+    )
+
+
+def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
+    """统一数值类型、剔除关键字段缺失记录、去除分类字段首尾空格。"""
+    df = df.copy()
+    for col in ("价格", "销量"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    need = [c for c in KEY_COLS if c in df.columns]
+    if need:
+        df = df.dropna(subset=need)
+    for col in ("品类", "IP来源", "平台"):
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip()
+    df = df[df["价格"] >= 0] if "价格" in df.columns else df
+    return df.reset_index(drop=True)
+
+
+def _save_csv(df: pd.DataFrame, path: Path) -> None:
+    """落盘清洗/示例数据；写入失败不影响本次运行。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(path, index=False, encoding="utf-8-sig")
+    except OSError:
+        pass
 
 
 @st.cache_data(show_spinner=False)
 def load_goods() -> tuple[pd.DataFrame, str]:
-    """返回（商品数据, 数据来源说明）。优先真实清洗数据，其次示例数据。"""
+    """返回（商品数据, 数据来源说明）。优先真实清洗数据，其次原始数据清洗，最后示例数据。"""
     if CLEAN_FILE.exists():
-        return pd.read_csv(CLEAN_FILE), f"真实清洗数据：{CLEAN_FILE.name}"
+        return _normalize_goods(pd.read_csv(CLEAN_FILE)), f"真实清洗数据：{CLEAN_FILE.name}"
+
     if RAW_FILE.exists():
-        raw = pd.read_csv(RAW_FILE)
-        cleaned = raw.dropna(subset=["品类", "价格", "销量", "IP来源"]).copy()
-        cleaned["价格"] = pd.to_numeric(cleaned["价格"], errors="coerce")
-        cleaned = cleaned.dropna(subset=["价格"])
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        cleaned.to_csv(CLEAN_FILE, index=False, encoding="utf-8-sig")
+        cleaned = _normalize_goods(pd.read_csv(RAW_FILE))
+        _save_csv(cleaned, CLEAN_FILE)
         return cleaned, f"由 {RAW_FILE.name} 清洗生成：{CLEAN_FILE.name}"
+
     if DEMO_FILE.exists():
-        return pd.read_csv(DEMO_FILE), f"示例数据：{DEMO_FILE.name}（非真实采集）"
+        return _normalize_goods(pd.read_csv(DEMO_FILE)), f"示例数据：{DEMO_FILE.name}（非真实采集）"
+
     demo = _make_demo_goods()
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    demo.to_csv(DEMO_FILE, index=False, encoding="utf-8-sig")
+    _save_csv(demo, DEMO_FILE)
     return demo, f"示例数据：{DEMO_FILE.name}（首次运行自动生成，非真实采集）"
 
 
+@st.cache_data(show_spinner=False)
+def structure_by(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    """按指定维度汇总商品数、销量、成交额及占比，并按销量占比降序排列。"""
+    g = (
+        df.groupby(key, as_index=False)
+        .agg(商品数=("价格", "size"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
+    )
+    sales_total = g["销量"].sum()
+    turnover_total = g["成交额"].sum()
+    g["销量占比_%"] = g["销量"] / sales_total * 100 if sales_total else 0.0
+    g["成交额占比_%"] = g["成交额"] / turnover_total * 100 if turnover_total else 0.0
+    g["均价_元"] = (g["成交额"] / g["销量"]).replace([np.inf, -np.inf], np.nan)
+    return g.sort_values("销量占比_%", ascending=False).reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
+def price_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """各品类价格分位数统计表。"""
+    q = (
+        df.groupby("品类", as_index=False)["价格"]
+        .agg(
+            商品数="count",
+            均价="mean",
+            中位数="median",
+            P25=lambda s: s.quantile(0.25),
+            P75=lambda s: s.quantile(0.75),
+            最低="min",
+            最高="max",
+        )
+        .sort_values("中位数", ascending=False)
+        .reset_index(drop=True)
+    )
+    return q
+
+
+@st.cache_data(show_spinner=False)
+def price_cross(df: pd.DataFrame) -> pd.DataFrame:
+    """同品类下国谷与日谷的中位价对照。"""
+    cross = df.pivot_table(index="品类", columns="IP来源", values="价格", aggfunc="median")
+    cross = cross.rename(columns={"国谷": "国谷中位价", "日谷": "日谷中位价"}).reset_index()
+    if {"国谷中位价", "日谷中位价"}.issubset(cross.columns):
+        cross["价差（日谷−国谷）"] = cross["日谷中位价"] - cross["国谷中位价"]
+        denom = cross["国谷中位价"].replace(0, np.nan)
+        cross["日谷/国谷"] = (cross["日谷中位价"] / denom).round(2)
+    return cross
+
+
 df_all, data_source_note = load_goods()
+
+if df_all.empty:
+    st.error("商品数据为空：请检查 data/ 目录下的 clean_goods.csv 或 raw_goods.csv。")
+    st.stop()
 
 # ----------------------------------------------------------------------------
 # 3. M5 自助筛选（侧边栏）
@@ -197,18 +277,21 @@ with st.sidebar:
 
     all_cats = sorted(df_all["品类"].unique())
     all_src = sorted(df_all["IP来源"].unique())
-    all_plat = sorted(df_all["平台"].unique()) if "平台" in df_all else []
+    has_platform = "平台" in df_all.columns
+    all_plat = sorted(df_all["平台"].unique()) if has_platform else []
 
     sel_cats = st.multiselect("品类", all_cats, default=all_cats)
     sel_src = st.multiselect("IP 来源", all_src, default=all_src)
     sel_plat = st.multiselect("平台 / 渠道", all_plat, default=all_plat) if all_plat else []
 
-    p_min, p_max = float(df_all["价格"].min()), float(df_all["价格"].max())
+    p_lo, p_hi = float(np.floor(df_all["价格"].min())), float(np.ceil(df_all["价格"].max()))
+    if p_hi <= p_lo:  # 全部商品同价时滑块上下界不能相等
+        p_hi = p_lo + 1.0
     price_lo, price_hi = st.slider(
         "价格区间（元）",
-        min_value=float(np.floor(p_min)),
-        max_value=float(np.ceil(p_max)),
-        value=(float(np.floor(p_min)), float(np.ceil(p_max))),
+        min_value=p_lo,
+        max_value=p_hi,
+        value=(p_lo, p_hi),
         step=1.0,
     )
 
@@ -228,9 +311,9 @@ mask = (
     & df_all["IP来源"].isin(sel_src)
     & df_all["价格"].between(price_lo, price_hi)
 )
-if sel_plat:
+if has_platform and sel_plat:
     mask &= df_all["平台"].isin(sel_plat)
-f = df_all[mask].copy()
+f = df_all.loc[mask].copy()
 
 # ----------------------------------------------------------------------------
 # 4. 页面标题与 KPI
@@ -242,14 +325,15 @@ st.caption(
 )
 
 if f.empty:
-    st.warning("当前筛选条件下没有商品记录，请放宽品类、IP 来源或价格区间。")
+    st.warning("当前筛选条件下没有商品记录，请放宽品类、IP 来源、平台或价格区间。")
     st.stop()
 
-turnover = (f["价格"] * f["销量"]).sum()
-domestic_turnover = (f.loc[f["IP来源"] == "国谷", "价格"] * f.loc[f["IP来源"] == "国谷", "销量"]).sum()
+f["成交额"] = f["价格"] * f["销量"]
+turnover = f["成交额"].sum()
+domestic_turnover = f.loc[f["IP来源"] == "国谷", "成交额"].sum()
 
 k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("样本商品数", f"{len(f):,} 条", f"占全样本 {len(f) / len(df_all):.0%}")
+k1.metric("样本商品数", f"{len(f):,} 条", f"占全样本 {len(f) / len(df_all):.0%}", delta_color="off")
 k2.metric("平均价格", f"{f['价格'].mean():,.1f} 元")
 k3.metric("价格中位数", f"{f['价格'].median():,.1f} 元")
 k4.metric("样本成交额", f"{turnover / 10000:,.1f} 万元")
@@ -267,7 +351,7 @@ with tab1:
 
     with left:
         fig = go.Figure()
-        for label, color in [("实际", "#4C78A8"), ("预测", "#A8C5E2")]:
+        for label, color in [("实际", COLOR_ACTUAL), ("预测", COLOR_FORECAST)]:
             part = GUZI_MARKET[GUZI_MARKET["类型"] == label]
             fig.add_bar(
                 x=part["年份"],
@@ -320,12 +404,12 @@ with tab1:
         fig2.update_traces(line=dict(color="#54A24B", width=3), marker=dict(size=10))
         fig2.update_layout(
             yaxis_title="规模（亿元）",
-            xaxis=dict(dtick=1),
+            xaxis=dict(dtick=1, type="category"),
             margin=dict(t=60, b=10),
             height=260,
         )
         st.plotly_chart(fig2, width="stretch")
-        st.caption("来源：前瞻产业研究院（转引自戴俊骋，2025）；报告仅披露端点值，共 5 年以上的时序口径以艾媒报告为主。")
+        st.caption("来源：前瞻产业研究院（转引自戴俊骋，2025）；报告仅披露端点值，5 年以上时序以艾媒报告为主。")
 
     st.info(
         "**M1 结论**：谷子经济已进入千亿级规模区间，2024 年同比增长 40.63% 后增速回落，"
@@ -345,16 +429,8 @@ with tab2:
     )
 
     if mode.startswith("商品样本"):
-        tmp = f.assign(成交额=f["价格"] * f["销量"])
-        struct = (
-            tmp.groupby("品类")
-            .agg(商品数=("成交额", "count"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
-            .reset_index()
-        )
-        struct["销量占比_%"] = struct["销量"] / struct["销量"].sum() * 100
-        struct["成交额占比_%"] = struct["成交额"] / struct["成交额"].sum() * 100
-        struct["均价_元"] = struct["成交额"] / struct["销量"]
-        struct = struct.sort_values("销量占比_%", ascending=False)
+        struct = structure_by(f, "品类")
+        order = struct["品类"].tolist()[::-1]  # 横向柱由下往上，反转使占比最高者置顶
 
         c1, c2 = st.columns([1, 1])
         with c1:
@@ -367,18 +443,32 @@ with tab2:
             )
             fig.update_traces(textinfo="label+percent")
             st.plotly_chart(fig, width="stretch")
+
         with c2:
+            share = struct.melt(
+                id_vars="品类",
+                value_vars=["销量占比_%", "成交额占比_%"],
+                var_name="口径",
+                value_name="占比_%",
+            )
             fig = px.bar(
-                struct.sort_values("销量占比_%"),
-                x="销量占比_%",
+                share,
+                x="占比_%",
                 y="品类",
+                color="口径",
+                barmode="group",
                 orientation="h",
-                text="销量占比_%",
+                text="占比_%",
                 title="销量占比与成交额占比对比",
-                color="品类",
+                category_orders={"品类": order},
+                color_discrete_sequence=[COLOR_ACTUAL, "#F58518"],
             )
             fig.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
-            fig.update_layout(showlegend=False, xaxis_title="占比（%）", yaxis_title="")
+            fig.update_layout(
+                legend=dict(orientation="h", y=-0.15, title=""),
+                xaxis_title="占比（%）",
+                yaxis_title="",
+            )
             st.plotly_chart(fig, width="stretch")
 
         st.markdown("**结构表（当前筛选样本）**")
@@ -401,6 +491,7 @@ with tab2:
             )
             fig.update_traces(textinfo="label+percent")
             st.plotly_chart(fig, width="stretch")
+
         with c2:
             fig = px.bar(
                 CATEGORY_YUYU,
@@ -411,7 +502,7 @@ with tab2:
                 color="品类",
             )
             fig.update_traces(texttemplate="%{text:.0f}%", textposition="outside")
-            fig.update_layout(showlegend=False, yaxis_title="占比（%）")
+            fig.update_layout(showlegend=False, yaxis_title="占比（%）", xaxis_title="")
             st.plotly_chart(fig, width="stretch")
 
         st.markdown("**两套口径的差异（正说明需要统一、可复现的口径）**")
@@ -451,6 +542,7 @@ with tab3:
         )
         fig.update_layout(showlegend=False, yaxis_title="价格（元/件）", xaxis_title="")
         st.plotly_chart(fig, width="stretch")
+
     with c2:
         fig = px.histogram(
             f,
@@ -467,31 +559,13 @@ with tab3:
         st.plotly_chart(fig, width="stretch")
 
     st.markdown("**价格分位数表（当前筛选样本）**")
-    q = (
-        f.groupby("品类")["价格"]
-        .agg(
-            商品数="count",
-            均价="mean",
-            中位数="median",
-            P25=lambda s: s.quantile(0.25),
-            P75=lambda s: s.quantile(0.75),
-            最低="min",
-            最高="max",
-        )
-        .reset_index()
-        .sort_values("中位数", ascending=False)
-    )
+    q = price_stats(f)
     st.dataframe(q.round(1), hide_index=True, width="stretch")
 
     st.markdown("**国谷与日谷的价格差异（同品类对照）**")
-    cross = (
-        f.pivot_table(index="品类", columns="IP来源", values="价格", aggfunc="median")
-        .rename(columns={"国谷": "国谷中位价", "日谷": "日谷中位价"})
-        .reset_index()
-    )
-    if {"国谷中位价", "日谷中位价"}.issubset(cross.columns):
-        cross["价差（日谷−国谷）"] = cross["日谷中位价"] - cross["国谷中位价"]
-        cross["日谷/国谷"] = (cross["日谷中位价"] / cross["国谷中位价"]).round(2)
+    cross = price_cross(f)
+    if cross.shape[1] <= 2:
+        st.caption("当前筛选仅包含单一 IP 来源，无法做同品类价差对照，请在上面同时选中「国谷」与「日谷」。")
     st.dataframe(cross.round(1), hide_index=True, width="stretch")
 
     st.info(
@@ -506,35 +580,42 @@ with tab3:
 with tab4:
     st.markdown("#### 格局对比：国谷与日谷、国产 IP 与进口 IP")
 
-    tmp = f.assign(成交额=f["价格"] * f["销量"])
-    pattern = (
-        tmp.groupby("IP来源")
-        .agg(商品数=("成交额", "count"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
-        .reset_index()
-    )
-    pattern["销量占比_%"] = pattern["销量"] / pattern["销量"].sum() * 100
-    pattern["成交额占比_%"] = pattern["成交额"] / pattern["成交额"].sum() * 100
+    pattern = structure_by(f, "IP来源")
 
     c1, c2 = st.columns([3, 2])
     with c1:
-        long_df = pattern.melt(
-            id_vars="IP来源",
-            value_vars=["销量", "成交额"],
-            var_name="指标",
-            value_name="数值",
+        fig = go.Figure()
+        fig.add_bar(
+            x=pattern["IP来源"],
+            y=pattern["销量"],
+            name="销量（件）",
+            offsetgroup="sales",
+            marker_color=COLOR_ACTUAL,
+            text=[f"{v:,.0f}" for v in pattern["销量"]],
+            textposition="outside",
         )
-        fig = px.bar(
-            long_df,
-            x="IP来源",
-            y="数值",
-            color="指标",
-            barmode="group",
-            text="数值",
+        fig.add_bar(
+            x=pattern["IP来源"],
+            y=pattern["成交额"] / 10000,
+            name="成交额（万元，右轴）",
+            offsetgroup="turnover",
+            yaxis="y2",
+            marker_color="#F58518",
+            text=[f"{v:,.1f}" for v in pattern["成交额"] / 10000],
+            textposition="outside",
+        )
+        fig.update_layout(
             title="国谷 vs 日谷：销量与成交额对比（当前筛选样本）",
+            yaxis=dict(title="销量（件）"),
+            yaxis2=dict(title="成交额（万元）", overlaying="y", side="right", showgrid=False),
+            legend=dict(orientation="h", y=1.12),
+            margin=dict(t=80),
+            xaxis_title="",
+            bargap=0.35,
+            bargroupgap=0.05,
         )
-        fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
-        fig.update_layout(yaxis_title="数值（件 / 元）", xaxis_title="")
         st.plotly_chart(fig, width="stretch")
+
     with c2:
         fig = px.pie(
             pattern,
@@ -546,7 +627,11 @@ with tab4:
         fig.update_traces(textinfo="label+percent")
         st.plotly_chart(fig, width="stretch")
 
-    st.dataframe(pattern.round(2), hide_index=True, width="stretch")
+    st.dataframe(
+        pattern[["IP来源", "商品数", "销量", "成交额", "销量占比_%", "成交额占比_%", "均价_元"]].round(2),
+        hide_index=True,
+        width="stretch",
+    )
 
     # 关联性检验：品类 × IP 来源（可选依赖 scipy）
     st.markdown("**品类与 IP 来源的关联性检验**")
@@ -556,13 +641,19 @@ with tab4:
         ct = pd.crosstab(f["品类"], f["IP来源"], values=f["销量"], aggfunc="sum").fillna(0)
         if ct.shape[0] > 1 and ct.shape[1] > 1:
             chi2, p, dof, _ = chi2_contingency(ct)
-            verdict = "拒绝独立假设：品类与 IP 来源的销量结构存在显著关联" if p < 0.05 else "不能拒绝独立假设：样本内未见显著关联"
+            verdict = (
+                "拒绝独立假设：品类与 IP 来源的销量结构存在显著关联"
+                if p < 0.05
+                else "不能拒绝独立假设：样本内未见显著关联"
+            )
             st.write(f"卡方统计量 χ² = {chi2:.3f}，自由度 = {dof}，p 值 = {p:.4f} → {verdict}")
             st.caption("检验基于当前筛选样本的品类 × IP 来源销量列联表；样本量变化时结论可能随之变化。")
         else:
             st.caption("当前筛选后列联表维度不足，无法进行卡方检验。")
     except ImportError:
         st.caption("未安装 scipy，卡方检验跳过；安装后（pip install scipy）可自动启用。")
+    except ValueError:
+        st.caption("列联表存在全零行或列，卡方检验不适用。")
 
     st.markdown("**供给侧信号：总量扩张、经营分化**")
     st.dataframe(SUPPLY_SIDE, hide_index=True, width="stretch")
@@ -599,7 +690,7 @@ with tab5:
 
     st.markdown("**当前筛选结果与导出**")
     st.write(f"筛选后样本量：{len(f)} 条 / 全样本 {len(df_all)} 条")
-    show_cols = [c for c in ["商品名称", "品类", "价格", "销量", "IP来源", "平台", "采集日期"] if c in f.columns]
+    show_cols = [c for c in SHOW_COLS if c in f.columns]
     st.dataframe(f[show_cols].head(200), hide_index=True, width="stretch")
 
     d1, d2 = st.columns(2)
@@ -612,7 +703,7 @@ with tab5:
     )
     d2.download_button(
         "⬇ 下载价格统计表（CSV）",
-        q.round(2).to_csv(index=False).encode("utf-8-sig"),
+        price_stats(f).round(2).to_csv(index=False).encode("utf-8-sig"),
         file_name="price_stats.csv",
         mime="text/csv",
         width="stretch",
