@@ -44,9 +44,9 @@ CATEGORY_RULES: list[tuple[str, list[str]]] = [
     ("手办", ["手办", "模型", "figure", "雕像", "拼装", "gk", "景品", "黏土人", "粘土人", "盒蛋"]),
     ("毛绒", ["毛绒", "玩偶", "公仔", "棉花娃娃", "抱枕", "团子", "布偶", "挂件玩偶", "毛绒挂件", "娃包"]),
     ("卡牌", ["卡牌", "小卡", "卡册", "卡套", "收藏卡", "抽卡", "集卡", "卡包", "拍立得卡"]),
+    ("吧唧（徽章）", ["吧唧", "徽章", "胸针", "pin", "吧跡", "吧唧徽章"]),
     ("纸制品", ["色纸", "明信片", "书签", "海报", "信笺", "信纸", "贴纸", "拍立得", "手账", "纸卡", "方卡", "镭射票", "票根"]),
     ("亚克力制品", ["亚克力", "立牌", "挂件", "钥匙扣", "钥匙圈", "滴胶", "砖", "透卡", "亚克力砖", "挂饰", "徽章框", "吧唧托"]),
-    ("吧唧（徽章）", ["吧唧", "徽章", "胸针", "pin", "吧跡", "吧唧徽章"]),
 ]
 OTHER_CATEGORY = "其他"
 
@@ -66,16 +66,27 @@ IMPORT_IPS: list[str] = [
     "咒术回战", "咒术", "名侦探柯南", "柯南", "排球少年", "排球!!", "haikyuu",
     "鬼灭之刃", "鬼灭", "蓝色监狱", "蓝锁", "blue lock", "间谍过家家",
     "葬送的芙莉莲", "芙莉莲", "火影忍者", "火影", "海贼王", "one piece", "航海王",
-    "龙珠", "dragon ball", "初音未来", "vocaloid", "进击的巨人", "巨人",
+    "龙珠", "dragon ball", "初音未来", "miku", "vocaloid", "进击的巨人", "巨人",
     "东京复仇者", "东复", "黑执事", "网球王子", "夏目友人帐", "夏目",
     "魔卡少女樱", "百变小樱", "小樱", "钢之炼金术师", "我的英雄学院", "我英",
     "东京喰种", "食尸鬼", "银魂", "我推的孩子", "偶像梦幻祭", "ensemble stars",
     "刀剑乱舞", "文豪野犬", "文野", "家庭教师", "reborn", "黑子的篮球",
     "黑篮", "free!", "弦音", "强风吹拂", "辉夜大小姐", "会长是女仆",
+    "哈利波特", "harry potter", "马尔福", "赫敏", "chiikawa", "吉伊卡哇",
+    "吉伊", "乌萨奇", "自嘲熊", "魔法少女小圆", "鹿目圆", "晓美焰",
+    "镜音铃", "镜音连", "kagamine", "轻松熊", "rilakkuma", "多罗猫",
 ]
 
-_PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+(?:\.[0-9]+)?)")
-_SALES_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|k|K)?\s*(?:人付款|人收货|人想买|付款|收货|已售|销量)")
+_PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+)(?:\s*\.\s*([0-9]+))?")
+_SALES_RE = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|k|K)?\s*\+?\s*(?:人付款|人收货|人想买|付款|收货|已售|销量)"
+)
+# 标题截断标记：价格、引号评价、评价/付款人数、地区与促销文案，出现在商品名之后
+_TITLE_CUT_RE = re.compile(
+    r"[￥¥]|“|\"|近30天|近7天|近30日|近7日|品牌新客|当日有效|人付款|人收货|人想买|"
+    r"人评价|人逛过|人感兴趣|官方立减|补贴后|优惠后|首单价|"
+    r"淘金币|包邮|退货宝|现货|在售|常规发售|限量发售|直降|入选.*?榜"
+)
 
 
 def _lower(text: str) -> str:
@@ -102,14 +113,27 @@ def classify_ip(title: str) -> str:
     return "未知"
 
 
+def _clean_title(text: str) -> str:
+    """截掉商品名之后的评价、价格、地区、促销等卡片杂文，保留标题主体。"""
+    t = (text or "").strip()
+    m = _TITLE_CUT_RE.search(t)
+    if m:
+        t = t[: m.start()]
+    t = re.sub(r"[“”\"'‘’]", " ", t)
+    return t.strip(" -·,，、")
+
+
 def parse_price(text: str) -> float | None:
     if not text:
         return None
-    m = _PRICE_RE.search(text)
+    m = _PRICE_RE.search(str(text))  # 整数与小数分组匹配，避免把紧随的销量数字并入价格
     if not m:
         return None
     try:
-        return round(float(m.group(1)), 2)
+        price = float(m.group(1))
+        if m.group(2):
+            price += int(m.group(2)) / (10 ** len(m.group(2)))
+        return round(price, 2)
     except ValueError:
         return None
 
@@ -117,7 +141,7 @@ def parse_price(text: str) -> float | None:
 def parse_sales(text: str) -> int | None:
     if not text:
         return None
-    m = _SALES_RE.search(text)
+    m = _SALES_RE.search(str(text))
     if not m:
         return None
     value = float(m.group(1))
@@ -245,7 +269,7 @@ def _collect_page(page, keyword: str, tmall: bool) -> list[dict]:
     raw = page.evaluate(EXTRACT_JS)
     records: list[dict] = []
     for item in raw:
-        title = (item.get("title") or "").strip()
+        title = _clean_title(item.get("title") or "")
         card_text = item.get("cardText") or ""
         href = item.get("href") or ""
         price = parse_price(card_text)

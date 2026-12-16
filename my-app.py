@@ -139,9 +139,9 @@ CATEGORY_RULES: list[tuple[str, list[str]]] = [
     ("手办", ["手办", "模型", "figure", "雕像", "拼装", "gk", "景品", "黏土人", "粘土人", "盒蛋"]),
     ("毛绒", ["毛绒", "玩偶", "公仔", "棉花娃娃", "抱枕", "团子", "布偶", "挂件玩偶", "毛绒挂件", "娃包"]),
     ("卡牌", ["卡牌", "小卡", "卡册", "卡套", "收藏卡", "抽卡", "集卡", "卡包", "拍立得卡"]),
+    ("吧唧（徽章）", ["吧唧", "徽章", "胸针", "pin", "吧跡", "吧唧徽章"]),
     ("纸制品", ["色纸", "明信片", "书签", "海报", "信笺", "信纸", "贴纸", "拍立得", "手账", "纸卡", "方卡", "镭射票", "票根"]),
     ("亚克力制品", ["亚克力", "立牌", "挂件", "钥匙扣", "钥匙圈", "滴胶", "砖", "透卡", "亚克力砖", "挂饰", "徽章框", "吧唧托"]),
-    ("吧唧（徽章）", ["吧唧", "徽章", "胸针", "pin", "吧跡", "吧唧徽章"]),
 ]
 OTHER_CATEGORY = "其他"
 
@@ -163,12 +163,15 @@ IMPORT_IPS: list[str] = [
     "咒术回战", "咒术", "名侦探柯南", "柯南", "排球少年", "排球!!", "haikyuu",
     "鬼灭之刃", "鬼灭", "蓝色监狱", "蓝锁", "blue lock", "间谍过家家",
     "葬送的芙莉莲", "芙莉莲", "火影忍者", "火影", "海贼王", "one piece", "航海王",
-    "龙珠", "dragon ball", "初音未来", "vocaloid", "进击的巨人", "巨人",
+    "龙珠", "dragon ball", "初音未来", "miku", "vocaloid", "进击的巨人", "巨人",
     "东京复仇者", "东复", "黑执事", "网球王子", "夏目友人帐", "夏目",
     "魔卡少女樱", "百变小樱", "小樱", "钢之炼金术师", "我的英雄学院", "我英",
     "东京喰种", "食尸鬼", "银魂", "我推的孩子", "偶像梦幻祭", "ensemble stars",
     "刀剑乱舞", "文豪野犬", "文野", "家庭教师", "reborn", "黑子的篮球",
     "黑篮", "free!", "弦音", "强风吹拂", "辉夜大小姐", "会长是女仆",
+    "哈利波特", "harry potter", "马尔福", "赫敏", "chiikawa", "吉伊卡哇",
+    "吉伊", "乌萨奇", "自嘲熊", "魔法少女小圆", "鹿目圆", "晓美焰",
+    "镜音铃", "镜音连", "kagamine", "轻松熊", "rilakkuma", "多罗猫",
 ]
 
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
@@ -264,18 +267,21 @@ def _parse_number(value) -> float:
     return num
 
 
-_PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+(?:\.[0-9]+)?)")
+_PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+)(?:\s*\.\s*([0-9]+))?")
 
 
 def parse_price(text) -> float | None:
     """从卡片文本提取主价格（首个 ¥/￥ 数值）；解析失败返回 None。"""
     if text is None:
         return None
-    match = _PRICE_RE.search(str(text))
+    match = _PRICE_RE.search(str(text))  # 整数与小数分组匹配，避免并入紧随的销量数字
     if not match:
         return None
     try:
-        return round(float(match.group(1)), 2)
+        price = float(match.group(1))
+        if match.group(2):
+            price += int(match.group(2)) / (10 ** len(match.group(2)))
+        return round(price, 2)
     except ValueError:
         return None
 
