@@ -49,6 +49,8 @@ RAW_FILE = DATA_DIR / "raw_goods.csv"
 # 关键字段：任一为空即剔除；数值字段统一转数值
 KEY_COLS = ["品类", "价格", "销量", "IP来源"]
 SHOW_COLS = ["商品名称", "品类", "价格", "销量", "IP来源", "平台", "采集日期"]
+# 价格下限（元/件）：低于此视为电子文件、单件引流或异常报价，不纳入结构统计
+PRICE_FLOOR = 0.3
 
 FIELD_DICT = pd.DataFrame(
     [
@@ -299,7 +301,7 @@ def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
     if need:
         df = df.dropna(subset=need)
     if "价格" in df.columns:
-        df = df[df["价格"] >= 0]
+        df = df[df["价格"] >= PRICE_FLOOR]
     if "销量" in df.columns:
         df["销量"] = df["销量"].clip(lower=0).round().astype(int)
     return df.reset_index(drop=True)
@@ -624,6 +626,21 @@ with tab2:
         )
         st.caption(f"样本量 {len(f)} 条；占比为该筛选样本内的相对结构，不外推总体。")
 
+        if not struct.empty:
+            top = struct.iloc[0]
+            second = struct.iloc[1] if len(struct) > 1 else None
+            second_txt = (
+                f"，其次为「{second['品类']}」（销量占比 {second['销量占比_%']:.1f}%）"
+                if second is not None
+                else ""
+            )
+            st.info(
+                f"**M2 结论**：样本内「{top['品类']}」以销量占比 {top['销量占比_%']:.1f}%、"
+                f"成交额占比 {top['成交额占比_%']:.1f}% 居首{second_txt}；"
+                "低价高频、格位丰富的徽章类更容易形成套装与复购。占比为当前筛选样本内结构，不外推总体。",
+                icon="📌",
+            )
+
     else:
         c1, c2 = st.columns([1, 1])
         with c1:
@@ -662,12 +679,11 @@ with tab2:
         )
         st.dataframe(cmp_df, hide_index=True, width="stretch")
         st.caption("差异主要源于统计平台与品类划分方式不同：二手平台销量口径、媒体评论口径与电商成交口径不可直接比较。")
-
-    st.info(
-        "**M2 结论**：吧唧（徽章）是销量与成交的双主导品类——单价低、格位多、复购快、"
-        "易形成套装与绑定消费，因此在品类结构中稳定占据四成以上至六成的份额，其次为纸制品与亚克力制品。",
-        icon="📌",
-    )
+        st.info(
+            "**M2 结论**：报告口径下吧唧（徽章）占据主导份额，纸制品、亚克力与卡牌紧随其后；"
+            "不同平台与划分方式下占比差异较大，需结合统一口径解读。",
+            icon="📌",
+        )
 
 # ----------------------------------------------------------------------------
 # M3 价格分布
@@ -713,9 +729,20 @@ with tab3:
         st.caption("当前筛选仅包含单一 IP 来源，无法做同品类价差对照，请在上面同时选中「国谷」与「日谷」。")
     st.dataframe(cross.round(1), hide_index=True, width="stretch")
 
+    p25, p_med, p75 = f["价格"].quantile([0.25, 0.5, 0.75])
+    dom_med = f.loc[f["IP来源"] == "国谷", "价格"].median()
+    imp_med = f.loc[f["IP来源"] == "日谷", "价格"].median()
+    if pd.notna(dom_med) and pd.notna(imp_med):
+        if imp_med > dom_med:
+            cmp_txt = f"日谷中位价（{imp_med:.1f} 元）高于国谷（{dom_med:.1f} 元）"
+        else:
+            cmp_txt = f"国谷中位价（{dom_med:.1f} 元）高于日谷（{imp_med:.1f} 元）"
+    else:
+        cmp_txt = "当前样本仅含单一 IP 来源，无法比较国谷与日谷中位价"
     st.info(
-        "**M3 结论**：价格呈现明显的「双峰 + 长尾」形态——吧唧、纸制品集中在 20—60 元的低价高频区间，"
-        "毛绒与手办抬高了整体长尾；同品类内日谷中位价普遍高于国谷，价格差异构成国谷份额反超的重要原因。",
+        f"**M3 结论**：样本价格 P25 {p25:.1f} 元、中位 {p_med:.1f} 元、P75 {p75:.1f} 元，"
+        "呈低价高频 + 少量高价长尾形态，毛绒与手办抬高了长尾；"
+        f"{cmp_txt}。价差受品类结构与样本量影响，仅供样本内参照。",
         icon="📌",
     )
 
@@ -786,7 +813,8 @@ with tab4:
     try:
         from scipy.stats import chi2_contingency
 
-        ct = pd.crosstab(f["品类"], f["IP来源"], values=f["销量"], aggfunc="sum").fillna(0)
+        ct_src = f[f["IP来源"].isin(["国谷", "日谷"])]
+        ct = pd.crosstab(ct_src["品类"], ct_src["IP来源"], values=ct_src["销量"], aggfunc="sum").fillna(0)
         if ct.shape[0] > 1 and ct.shape[1] > 1:
             chi2, p, dof, _ = chi2_contingency(ct)
             verdict = (
@@ -806,10 +834,23 @@ with tab4:
     st.markdown("**供给侧信号：总量扩张、经营分化**")
     st.dataframe(SUPPLY_SIDE, hide_index=True, width="stretch")
 
+    def _turnover(src: str) -> float:
+        row = pattern[pattern["IP来源"] == src]
+        return float(row["成交额"].iloc[0]) if not row.empty else 0.0
+
+    dom_t, imp_t = _turnover("国谷"), _turnover("日谷")
+    if dom_t > 0 and imp_t > 0:
+        ratio = dom_t / imp_t
+        cmp_txt = (
+            f"样本内国谷成交额约为日谷的 {ratio:.1f} 倍"
+            if dom_t >= imp_t
+            else f"样本内日谷成交额约为国谷的 {1 / ratio:.1f} 倍"
+        )
+    else:
+        cmp_txt = "样本内国谷或日谷样本不足，暂不比较成交额倍数"
     st.info(
-        "**M4 结论**：样本内国谷成交额高于日谷（报告口径 2025Q1 国谷交易额为日谷 1.2 倍，具体倍数见上表），"
-        "但同期门店端出现闭店潮与新开店并存的分化，说明行业处于「总量扩张、结构分化」阶段，"
-        "而非整体退潮。",
+        f"**M4 结论**：{cmp_txt}（「未知」未计入格局对比；报告口径 2025Q1 国谷交易额为日谷 1.2 倍）；"
+        "同期门店端闭店与新开店并存，行业处于「总量扩张、结构分化」阶段，而非整体退潮。",
         icon="📌",
     )
 
@@ -830,7 +871,7 @@ with tab5:
     st.markdown("**清洗规则**")
     st.markdown(
         "1. 剔除品类、价格、销量、IP 来源任一关键字段为空的记录；\n"
-        "2. 价格统一为元/件，区间价取首个报价；销量文本支持「万 / 千 / k」单位换算为件；\n"
+        f"2. 价格统一为元/件，区间价取首个报价；低于 {PRICE_FLOOR:.1f} 元的电子文件、单件引流或异常报价予以剔除；销量文本支持「万 / 千 / k」单位换算为件；\n"
         "3. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
         "4. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
         "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。"
