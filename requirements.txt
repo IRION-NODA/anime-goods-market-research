@@ -4,3 +4,6 @@ numpy
 plotly
 # 可选：安装后自动启用 M4 的卡方检验（品类 × IP 来源关联性检验）
 scipy
+# 可选：仅运行 scripts/fetch_taobao.py 采集真实商品数据时需要
+# 安装后还需执行：playwright install chromium
+# playwright>=1.49

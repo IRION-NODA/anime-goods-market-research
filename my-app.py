@@ -15,12 +15,14 @@
 
 数据：
     主数据     data/clean_goods.csv      真实采集并清洗后的商品数据（字段见 FIELD_DICT）
+    原始数据   data/raw_goods.csv        采集脚本产出的原始记录；更新后自动重新清洗
     示例数据   data/clean_goods_demo.csv  首次运行自动生成，固定随机种子，仅用于跑通流程
     报告数据   已整理为下方常量，来源见「数据与口径」页
 
 运行：streamlit run my-app.py
 """
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -53,10 +55,12 @@ FIELD_DICT = pd.DataFrame(
         ("商品名称", "文本", "标识与记录核对"),
         ("品类", "分类", "品类结构分析核心变量"),
         ("价格", "数值（元/件）", "价格分布核心变量"),
-        ("销量", "数值（件）", "结构占比参照"),
-        ("IP来源", "分类（国谷/日谷）", "国谷与日谷格局分析"),
+        ("销量", "数值（件）", "结构占比参照；采集页以付款人数为代理"),
+        ("IP来源", "分类（国谷/日谷/未知）", "国谷与日谷格局分析，未知待人工复核"),
         ("平台", "文本", "渠道对照"),
         ("采集日期", "日期", "数据时效标注"),
+        ("链接", "文本（采集辅助）", "商品详情溯源，不参与统计"),
+        ("关键词", "文本（采集辅助）", "检索词溯源，不参与统计"),
     ],
     columns=["字段", "类型", "用途"],
 )
@@ -171,19 +175,46 @@ def _make_demo_goods(n: int = 240, seed: int = 42) -> pd.DataFrame:
     )
 
 
+_NUM_UNIT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|k|K)?")
+
+
+def _parse_number(value) -> float:
+    """把价格/销量文本解析为数值，支持「1.2万」「3k」与区间价取首个数值；失败返回 NaN。"""
+    if value is None:
+        return np.nan
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text or text.lower() in ("nan", "none", "-", "—"):
+        return np.nan
+    match = _NUM_UNIT_RE.search(text)
+    if not match:
+        return np.nan
+    num = float(match.group(1))
+    unit = match.group(2)
+    if unit == "万":
+        num *= 10000
+    elif unit in ("千", "k", "K"):
+        num *= 1000
+    return num
+
+
 def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
     """统一数值类型、剔除关键字段缺失记录、去除分类字段首尾空格。"""
     df = df.copy()
+    for col in ("品类", "IP来源", "平台"):
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip().replace("", np.nan)
     for col in ("价格", "销量"):
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+            df[col] = df[col].map(_parse_number)
     need = [c for c in KEY_COLS if c in df.columns]
     if need:
         df = df.dropna(subset=need)
-    for col in ("品类", "IP来源", "平台"):
-        if col in df.columns:
-            df[col] = df[col].astype(str).str.strip()
-    df = df[df["价格"] >= 0] if "价格" in df.columns else df
+    if "价格" in df.columns:
+        df = df[df["价格"] >= 0]
+    if "销量" in df.columns:
+        df["销量"] = df["销量"].clip(lower=0).round().astype(int)
     return df.reset_index(drop=True)
 
 
@@ -196,19 +227,41 @@ def _save_csv(df: pd.DataFrame, path: Path) -> None:
         pass
 
 
-@st.cache_data(show_spinner=False)
+def _read_csv_safe(path: Path) -> pd.DataFrame:
+    """读取 CSV，编码异常、空文件或损坏时返回空 DataFrame，避免整页崩溃。"""
+    try:
+        return pd.read_csv(path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.EmptyDataError, ValueError):
+        return pd.DataFrame()
+
+
+def _raw_is_newer() -> bool:
+    """原始采集文件存在且比清洗文件新（或清洗文件缺失）时，需要重新清洗。"""
+    if not RAW_FILE.exists():
+        return False
+    if not CLEAN_FILE.exists():
+        return True
+    return RAW_FILE.stat().st_mtime > CLEAN_FILE.stat().st_mtime
+
+
 def load_goods() -> tuple[pd.DataFrame, str]:
-    """返回（商品数据, 数据来源说明）。优先真实清洗数据，其次原始数据清洗，最后示例数据。"""
-    if CLEAN_FILE.exists():
-        return _normalize_goods(pd.read_csv(CLEAN_FILE)), f"真实清洗数据：{CLEAN_FILE.name}"
+    """返回（商品数据, 数据来源说明）。优先真实清洗数据；raw 更新时自动重洗；最后回退示例数据。"""
+    # clean 存在且没有被更新的 raw 覆盖时，直接用清洗结果
+    if CLEAN_FILE.exists() and not _raw_is_newer():
+        cleaned = _normalize_goods(_read_csv_safe(CLEAN_FILE))
+        if not cleaned.empty:
+            return cleaned, f"真实清洗数据：{CLEAN_FILE.name}"
 
     if RAW_FILE.exists():
-        cleaned = _normalize_goods(pd.read_csv(RAW_FILE))
-        _save_csv(cleaned, CLEAN_FILE)
-        return cleaned, f"由 {RAW_FILE.name} 清洗生成：{CLEAN_FILE.name}"
+        cleaned = _normalize_goods(_read_csv_safe(RAW_FILE))
+        if not cleaned.empty:
+            _save_csv(cleaned, CLEAN_FILE)
+            return cleaned, f"由 {RAW_FILE.name} 清洗生成：{CLEAN_FILE.name}"
 
     if DEMO_FILE.exists():
-        return _normalize_goods(pd.read_csv(DEMO_FILE)), f"示例数据：{DEMO_FILE.name}（非真实采集）"
+        demo = _normalize_goods(_read_csv_safe(DEMO_FILE))
+        if not demo.empty:
+            return demo, f"示例数据：{DEMO_FILE.name}（非真实采集）"
 
     demo = _make_demo_goods()
     _save_csv(demo, DEMO_FILE)
@@ -218,8 +271,11 @@ def load_goods() -> tuple[pd.DataFrame, str]:
 @st.cache_data(show_spinner=False)
 def structure_by(df: pd.DataFrame, key: str) -> pd.DataFrame:
     """按指定维度汇总商品数、销量、成交额及占比，并按销量占比降序排列。"""
+    work = df.copy()
+    if "成交额" not in work.columns:
+        work["成交额"] = work["价格"] * work["销量"]
     g = (
-        df.groupby(key, as_index=False)
+        work.groupby(key, as_index=False)
         .agg(商品数=("价格", "size"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
     )
     sales_total = g["销量"].sum()
@@ -255,7 +311,9 @@ def price_cross(df: pd.DataFrame) -> pd.DataFrame:
     """同品类下国谷与日谷的中位价对照。"""
     cross = df.pivot_table(index="品类", columns="IP来源", values="价格", aggfunc="median")
     cross = cross.rename(columns={"国谷": "国谷中位价", "日谷": "日谷中位价"}).reset_index()
-    if {"国谷中位价", "日谷中位价"}.issubset(cross.columns):
+    has_domestic = "国谷中位价" in cross.columns
+    has_import = "日谷中位价" in cross.columns
+    if has_domestic and has_import:
         cross["价差（日谷−国谷）"] = cross["日谷中位价"] - cross["国谷中位价"]
         denom = cross["国谷中位价"].replace(0, np.nan)
         cross["日谷/国谷"] = (cross["日谷中位价"] / denom).round(2)
@@ -551,7 +609,7 @@ with tab3:
             color="IP来源",
             barmode="overlay",
             opacity=0.75,
-            title="价格分布直方图（国谷 vs 日谷）",
+            title="价格分布直方图（按 IP 来源）",
         )
         fig.update_layout(
             yaxis_title="商品数（条）", xaxis_title="价格（元/件）", legend_title="IP 来源"
@@ -564,7 +622,7 @@ with tab3:
 
     st.markdown("**国谷与日谷的价格差异（同品类对照）**")
     cross = price_cross(f)
-    if cross.shape[1] <= 2:
+    if not ("国谷中位价" in cross.columns and "日谷中位价" in cross.columns):
         st.caption("当前筛选仅包含单一 IP 来源，无法做同品类价差对照，请在上面同时选中「国谷」与「日谷」。")
     st.dataframe(cross.round(1), hide_index=True, width="stretch")
 
@@ -633,6 +691,9 @@ with tab4:
         width="stretch",
     )
 
+    if "未知" in set(pattern["IP来源"]):
+        st.caption("注：「未知」为标题未命中 IP 名单的样本，仅作结构展示，不计入国谷 / 日谷格局对比结论。")
+
     # 关联性检验：品类 × IP 来源（可选依赖 scipy）
     st.markdown("**品类与 IP 来源的关联性检验**")
     try:
@@ -682,10 +743,10 @@ with tab5:
     st.markdown("**清洗规则**")
     st.markdown(
         "1. 剔除品类、价格、销量、IP 来源任一关键字段为空的记录；\n"
-        "2. 价格统一为元/件，去除区间价与运费，取主商品价格；\n"
-        "3. 品类名称归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；\n"
-        "4. IP 来源按 IP 出品方归并为「国谷 / 日谷」两类；\n"
-        "5. 原始文件 raw_*.csv 与清洗文件 clean_*.csv 分别保存，清洗不覆盖原始记录。"
+        "2. 价格统一为元/件，区间价取首个报价；销量文本支持「万 / 千 / k」单位换算为件；\n"
+        "3. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
+        "4. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
+        "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。"
     )
 
     st.markdown("**当前筛选结果与导出**")

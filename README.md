@@ -28,9 +28,30 @@ streamlit run my-app.py
 
 - `data/clean_goods.csv`：真实采集并清洗后的商品数据，字段为 商品名称、品类、价格、销量、IP来源、平台、采集日期。
   放入该文件后，看板自动改用真实数据。
-- `data/raw_goods.csv`：原始采集文件。若只存在原始文件，应用会自动清洗（剔除关键字段缺失、价格转数值）并生成 `clean_goods.csv`。
+- `data/raw_goods.csv`：原始采集文件。若只存在原始文件，应用会自动清洗（剔除关键字段缺失、价格/销量文本转数值）并生成 `clean_goods.csv`。
 - `data/clean_goods_demo.csv`：真实数据未就绪时首次运行自动生成的**示例数据**（240 条、固定随机种子 42），
   仅用于跑通「筛选—重算—刷新」闭环，页面与「数据与口径」页均标注其为示例数据，不可作为结论依据。
+
+### 采集真实商品数据（淘宝 / 天猫）
+
+采集脚本位于 `scripts/fetch_taobao.py`，规则模块为 `scripts/classify.py`（品类、国谷/日谷归并与价格、销量解析）。
+
+```bash
+# 1) 安装采集依赖（看板本身不需要 playwright）
+pip install playwright
+playwright install chromium
+
+# 2) 运行采集；首次会打开浏览器，扫码登录淘宝，登录态保存在 .browser_profile/ 复用
+python scripts/fetch_taobao.py
+
+# 可选：自定义每页翻页数 / 关键词 / 只采淘宝
+python scripts/fetch_taobao.py --pages 5 --keywords "原神 吧唧,排球少年 立牌" --no-tmall
+```
+
+- 脚本按关键词逐页读取公开可见的商品卡片（标题、价格、付款人数），翻页间隔随机停顿；
+  遇到登录墙、滑块或风控验证时暂停，需在浏览器中手动完成后回终端回车继续，脚本不自动绕过验证。
+- 销量以页面「xx人付款 / 已售xx」作为样本内销量代理；采集结果写入 `data/raw_goods.csv`，看板运行时自动清洗。
+- 标题未命中 IP 名单时记「未知」、未命中品类关键词时记「其他」，可在 raw 文件人工复核后回填名单再重跑。
 
 ## 说明
 

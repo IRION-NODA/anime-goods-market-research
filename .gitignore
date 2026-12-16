@@ -1,3 +1,9 @@
 .env
 venv/
 __pycache__/
+# 浏览器登录态目录（含 Cookie，不入库）
+.browser_profile/
+# 真实采集结果与调试快照（按需保留本地，不随代码提交）
+data/raw_goods.csv
+data/clean_goods.csv
+data/_debug_html/
