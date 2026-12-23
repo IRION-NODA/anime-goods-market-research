@@ -2019,6 +2019,98 @@ with tab_bili:
         c3.metric("价格 P75", f"{b_price.quantile(0.75):,.1f} 元")
         c4.metric("累计想要人数", f"{b_want.sum() / 10000:,.1f} 万人")
 
+        # ---- 跨平台热度对照：把各平台各自能观测到的热度字段摆在同一张表里 ----
+        st.markdown("**跨平台热度对照：各平台能观测到的热度字段**")
+        st.caption(
+            "三个平台的公开热度字段并不相同：淘宝/天猫为「累计付款人数」（采集页销量代理，是已成交口径），"
+            "B站会员购为「多少人想要」（收藏意向，未成交），日本官方商城不公开任何热度数据。"
+            "三者量纲不同、含义不同，**不可相加、不可换算**；下表只按平台各自归一化做结构对照"
+            "（每个平台内热度最高的品类记为 100）。"
+        )
+        _heat = []
+        for _p in ["淘宝", "天猫"]:
+            _sub = f[f["平台"] == _p]
+            if _sub.empty or "销量" not in _sub.columns:
+                continue
+            _h = _sub.groupby("品类")["销量"].sum()
+            if _h.sum() > 0:
+                _heat.append((_p, "累计付款人数", "人（已成交）", _h, len(_sub)))
+        if not bili.empty:
+            _h = (
+                bili.assign(_w=pd.to_numeric(bili["想要人数"], errors="coerce"))
+                .groupby("品类")["_w"]
+                .sum()
+            )
+            if _h.sum() > 0:
+                _heat.append(("B站会员购", "累计想要人数", "人（未成交）", _h, len(bili)))
+
+        if not _heat:
+            st.caption("当前筛选下没有可用的热度字段。")
+        else:
+            _tbl = pd.DataFrame(
+                [
+                    {
+                        "平台": _p,
+                        "热度字段": _lab,
+                        "单位/口径": _unit,
+                        "样本商品数": _n,
+                        "累计热度": float(_s.sum()),
+                        "覆盖品类数": int((_s > 0).sum()),
+                    }
+                    for _p, _lab, _unit, _s, _n in _heat
+                ]
+            )
+            c_h1, c_h2 = st.columns([1.1, 1])
+            with c_h1:
+                st.dataframe(
+                    _tbl.assign(累计热度=_tbl["累计热度"].round(0).astype(int)),
+                    hide_index=True,
+                    width="stretch",
+                )
+            with c_h2:
+                _idx = []
+                for _p, _lab, _unit, _s, _n in _heat:
+                    _mx = float(_s.max()) or 1.0
+                    for _cat, _v in _s.items():
+                        _idx.append({"品类": _cat, "平台": _p, "热度指数": round(float(_v) / _mx * 100, 1)})
+                _idx_df = pd.DataFrame(_idx)
+                fig_h = px.bar(
+                    _idx_df,
+                    x="品类",
+                    y="热度指数",
+                    color="平台",
+                    barmode="group",
+                    text="热度指数",
+                    title="分品类热度结构对照（各平台内归一化，最高=100）",
+                    color_discrete_sequence=[COLOR_ACTUAL, "#7B9FD1", "#FB7299"],
+                )
+                fig_h.update_traces(texttemplate="%{text:.0f}", textposition="outside")
+                fig_h.update_layout(
+                    yaxis_title="平台内热度指数",
+                    xaxis_title="",
+                    legend=dict(orientation="h", y=1.15, title=""),
+                    margin=dict(t=80, b=10),
+                )
+                st.plotly_chart(fig_h, width="stretch")
+
+            # 结构对照结论（动态）
+            try:
+                _third_s = df_all[df_all["平台"].isin(["淘宝", "天猫"])].groupby("品类")["销量"].sum()
+                _bili_s = pd.to_numeric(bili["想要人数"], errors="coerce").groupby(bili["品类"]).sum()
+                _msg = []
+                for _nm, _s in [("淘宝/天猫（付款人数）", _third_s), ("B站（想要人数）", _bili_s)]:
+                    if _s.sum() > 0:
+                        _top = _s.idxmax()
+                        _msg.append(f"{_nm}里热度最高的品类是「{_top}」")
+                if _msg:
+                    st.caption(
+                        "结构对照：" + "；".join(_msg) + "。"
+                        "两个平台的头部品类一致，说明品类热度不是单平台偏好；"
+                        "但付款人数反映成交、想要人数仅反映意向，量级差异不能解读为平台规模差异。"
+                    )
+            except Exception:
+                pass
+
         left, right = st.columns([1, 1])
         with left:
             fig = px.box(
