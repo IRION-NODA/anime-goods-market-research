@@ -6,4 +6,12 @@ __pycache__/
 # 真实采集结果与调试快照（按需保留本地，不随代码提交）
 data/raw_goods.csv
 data/clean_goods.csv
+data/bili_goods.csv
 data/_debug_html/
+# 采集运行日志
+crawl.log
+crawl_err.log
+bili.log
+bili_err.log
+streamlit_out.log
+streamlit_err.log

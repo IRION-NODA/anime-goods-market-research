@@ -155,17 +155,34 @@ def parse_sales(text: str) -> int | None:
 # ---------------------------------------------------------------------------
 # CONFIG：按需修改
 # ---------------------------------------------------------------------------
-# 检索词：覆盖六大品类；可追加热门 IP 词（如「原神 吧唧」）提高命中。
+# 检索词：品类词打底 + 同义长尾词 + IP 定向词（IP 词显著提高国/日谷命中率）
 KEYWORDS: list[str] = [
+    # 品类词
     "吧唧 徽章 动漫周边",
     "色纸 明信片 动漫周边",
     "亚克力 立牌 挂件 动漫周边",
     "卡牌 小卡 动漫周边",
     "毛绒 玩偶 公仔 动漫周边",
     "手办 模型 动漫周边",
+    # 同义与长尾词
+    "谷子 动漫周边",
+    "二次元 周边 徽章",
+    "动漫周边 礼物",
+    "痛包 谷美 吧唧",
+    # IP 定向词（覆盖当期热门国谷与日谷）
+    "原神 吧唧 周边",
+    "初音未来 周边",
+    "排球少年 周边",
+    "恋与深空 周边",
+    "第五人格 周边",
+    "chiikawa 吉伊卡哇 周边",
+    "名侦探柯南 周边",
+    "蓝色监狱 周边",
+    "咒术回战 周边",
+    "明日方舟 周边",
 ]
 
-PAGES_PER_KEYWORD = 3          # 每个关键词翻多少页（淘宝每页约 44 条）
+PAGES_PER_KEYWORD = 6          # 每个关键词翻多少页（淘宝每页约 44 条）
 SORT = "sales"                 # sales=按销量综合；留空 "" 为综合排序
 CRAWL_TMALL = True             # 是否追加天猫结果（&tab=mall）
 HEADLESS = False              # 调试建议 False，便于观察页面与手动过验证
@@ -332,6 +349,7 @@ def main() -> None:
     parser.add_argument("--pages", type=int, default=PAGES_PER_KEYWORD, help="每个关键词翻页数")
     parser.add_argument("--keywords", type=str, default="", help="逗号分隔的自定义关键词")
     parser.add_argument("--no-tmall", action="store_true", help="只采淘宝，不追加天猫结果")
+    parser.add_argument("--fresh", action="store_true", help="不与历史 raw 合并，直接覆盖")
     args = parser.parse_args()
 
     keywords = [k.strip() for k in args.keywords.split(",") if k.strip()] or KEYWORDS
@@ -405,6 +423,19 @@ def main() -> None:
     import pandas as pd
 
     df = pd.DataFrame(cleaned)
+
+    # 默认与已有 raw 合并去重（按链接），避免单次采集中断导致历史样本丢失；--fresh 则整体覆盖
+    if not args.fresh and RAW_FILE.exists():
+        try:
+            old = pd.read_csv(RAW_FILE, encoding="utf-8-sig")
+            if not old.empty:
+                before = len(old)
+                df = pd.concat([old, df], ignore_index=True)
+                df = df.drop_duplicates(subset=[c for c in ("链接", "商品名称") if c in df.columns])
+                print(f"与历史样本合并：原 {before} 条 + 本次 → 去重后 {len(df)} 条")
+        except (OSError, ValueError, pd.errors.EmptyDataError):
+            print("历史 raw 读取失败，本次结果直接覆盖写入")
+
     # 价格 / 销量缺失的记录保留在 raw 中，由看板清洗阶段按口径剔除
     df.to_csv(RAW_FILE, index=False, encoding="utf-8-sig")
 
