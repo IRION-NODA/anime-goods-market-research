@@ -1149,11 +1149,11 @@ with tab1:
         st.caption("来源：前瞻产业研究院（转引自戴俊骋，2025）；报告仅披露端点值，5 年以上时序以艾媒报告为主。")
 
     st.divider()
-    st.markdown("##### 四家机构口径对照：各有各的统计范围，分开列、不混算")
+    st.markdown("##### 另外三家机构：各有各的统计范围，分开列、不混算")
     st.caption(
-        "同一年份的「市场规模」，不同机构给出 1689 / 2021 / 2400 亿元等不同数字，"
-        "原因是统计范围不同：狭义谷子周边、含卡牌与潮玩的 IP 消费、泛二次元整体。"
-        "下表按机构分列，每张表只代表该机构自己的口径，不做加总、不做换算、不拼成一条曲线。"
+        "艾媒的规模序列已在上面作为主图呈现，此处不重复。"
+        "同一年份的「市场规模」，QuestMobile 给出 2400 亿元，艾瑞的 IP 潮玩口径只有 796 亿元，"
+        "差异来自统计范围而非数据冲突。下表按机构分列，每张图只代表该机构自己的口径。"
     )
 
     _qa_data = pd.DataFrame(
@@ -1193,53 +1193,9 @@ with tab1:
         columns=["年份", "规模（亿元）", "类型"],
     )
 
-    _t_ai, _t_qm, _t_ires, _t_cn = st.tabs(
-        ["艾媒咨询", "QuestMobile", "艾瑞咨询", "中研普华"]
+    _t_qm, _t_ires, _t_cn = st.tabs(
+        ["QuestMobile", "艾瑞咨询", "中研普华 + 企查查"]
     )
-
-    with _t_ai:
-        st.markdown("**统计范围**：中国谷子经济（狭义动漫周边，吧唧、纸制品、亚克力、毛绒、手办等）")
-        _f = go.Figure()
-        _f.add_trace(
-            go.Bar(
-                x=GUZI_MARKET["年份"],
-                y=GUZI_MARKET["规模_亿元"],
-                name="规模（亿元）",
-                marker_color="#4C78A8",
-                text=[f"{v:,}" for v in GUZI_MARKET["规模_亿元"]],
-                textposition="outside",
-            )
-        )
-        _f.add_trace(
-            go.Scatter(
-                x=GUZI_MARKET["年份"],
-                y=GUZI_MARKET["增速_%"],
-                name="增速（%，右轴）",
-                mode="lines+markers+text",
-                yaxis="y2",
-                line=dict(color="#E45756", width=2),
-                text=[f"{v:.1f}%" for v in GUZI_MARKET["增速_%"]],
-                textposition="top center",
-            )
-        )
-        _f.update_layout(
-            height=340,
-            yaxis=dict(title="规模（亿元）"),
-            yaxis2=dict(title="增速（%）", overlaying="y", side="right", showgrid=False),
-            legend=dict(orientation="h", y=1.16),
-            margin=dict(t=55, b=10),
-            bargap=0.45,
-        )
-        st.plotly_chart(_f, width="stretch")
-        with st.expander("查看原始数据表"):
-            st.dataframe(
-                GUZI_MARKET[["年份", "规模_亿元", "类型", "增速_%", "增速口径"]].rename(
-                    columns={"规模_亿元": "规模（亿元）", "增速_%": "增速（%）"}
-                ),
-                hide_index=True,
-                width="stretch",
-            )
-        st.caption("来源：艾媒咨询《2024—2025 中国谷子经济行业研究报告》系列；2026E 起为预测值，2029E 为年均复合增速。")
 
     with _t_qm:
         st.markdown("**统计范围**：谷子经济（含卡牌、潮玩等泛 IP 周边），并披露用户规模漏斗")
@@ -1334,7 +1290,11 @@ with tab1:
         st.markdown("[数据报道](http://www.jwview.com/jingwei/html/m/12-11/648397.shtml)")
 
     with _t_cn:
-        st.markdown("**统计范围**：中国谷子经济整体规模（与艾媒口径接近，数值可互为校验）")
+        st.markdown(
+            "**统计范围**：谷子经济整体规模 + 供给侧企业存量。"
+            "该研报写明「根据中研普华产业研究院及艾媒咨询数据」，规模序列与艾媒同源，"
+            "因此本页重点看右侧的**企业存量**（艾媒没有的供给侧指标）。"
+        )
         _c1, _c2 = st.columns([3, 2])
         with _c1:
             _cn_chart = pd.DataFrame(
