@@ -410,8 +410,8 @@ def load_bili() -> pd.DataFrame:
 # 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
 # ----------------------------------------------------------------------------
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_MODEL = "deepseek-chat"
-BOCHA_URL = "https://api.bochaai.com/v1/web-search"
 
 # 问句里的无信息词，抽取检索词前先剔除
 _QUERY_NOISE = [
@@ -553,35 +553,36 @@ def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
 
 
 def web_search(query: str, count: int = 8) -> dict:
-    """联网检索网页摘要（博查 API）。未配置 BOCHA_API_KEY 时返回错误，由模型降级处理。"""
-    key = os.getenv("BOCHA_API_KEY", "").strip()
+    """联网检索公开网页（DeepSeek Search 接口，与对话共用同一个 API Key）。"""
+    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not key:
         return {
-            "error": "未配置联网搜索（环境变量 BOCHA_API_KEY 为空），本次无法获取网页信息，"
-                     "请仅依据检索结果或说明数据不足。"
+            "error": "未配置 DEEPSEEK_API_KEY，无法联网检索，请仅依据本地检索结果回答或说明数据不足。"
         }
     try:
         resp = requests.post(
-            BOCHA_URL,
+            DEEPSEEK_SEARCH_URL,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={"query": query, "summary": True, "count": int(count), "freshness": "noLimit"},
-            timeout=30,
+            json={"query": query, "count": min(int(count), 20), "need_content": False},
+            timeout=40,
         )
         if resp.status_code != 200:
-            return {"error": f"联网搜索接口返回 {resp.status_code}"}
-        pages = (((resp.json().get("data") or {}).get("webPages") or {}).get("value")) or []
-        results = [
-            {
-                "标题": p.get("name") or p.get("title") or "",
-                "链接": p.get("url") or "",
-                "站点": p.get("siteName") or "",
-                "摘要": (p.get("summary") or p.get("snippet") or "")[:400],
-            }
-            for p in pages[: int(count)]
-        ]
+            return {"error": f"联网搜索接口返回 {resp.status_code}：{resp.text[:120]}"}
+        results = resp.json().get("results") or []
         if not results:
-            return {"query": query, "results": [], "note": "联网检索未返回结果"}
-        return {"query": query, "results": results}
+            return {"query": query, "results": [], "note": "联网检索没有匹配结果"}
+        out = [
+            {
+                "标题": r.get("title") or "",
+                "链接": r.get("url") or "",
+                "站点": r.get("site_name") or "",
+                "发布时间": r.get("date") or "",
+                "摘要": (r.get("summary") or r.get("snippet") or "")[:500],
+                "权威度": r.get("authority"),
+            }
+            for r in results[: min(int(count), 20)]
+        ]
+        return {"query": query, "results": out}
     except Exception as exc:
         return {"error": f"联网搜索失败：{type(exc).__name__}: {exc}"}
 
@@ -1571,19 +1572,12 @@ with tab_chat:
 
     with st.expander("模型状态", expanded=False):
         api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-        bocha_key = os.getenv("BOCHA_API_KEY", "").strip()
         if api_key:
-            st.success("已连接 DeepSeek（deepseek-chat），密钥来自环境变量 DEEPSEEK_API_KEY。")
+            st.success("已连接 DeepSeek（deepseek-chat），并启用 DeepSeek 联网搜索（共用同一 Key）。")
         else:
             st.info(
                 "未检测到环境变量 DEEPSEEK_API_KEY，当前为纯检索模式（关键词搜索 + 平台汇总表）。"
-                "设置该环境变量后重启看板即可启用模型回答。"
-            )
-        if bocha_key:
-            st.success("联网补充已启用：本地库查不到时可检索公开网页（博查 API）。")
-        else:
-            st.warning(
-                "未配置联网补充（环境变量 BOCHA_API_KEY）。本地库查不到的商品，模型只能基于已有样本回答。"
+                "设置该环境变量后重启看板即可启用模型回答与联网补充。"
             )
         st.caption(f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。")
 
