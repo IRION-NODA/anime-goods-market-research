@@ -4,11 +4,10 @@ __pycache__/
 # 浏览器登录态目录（含 Cookie，不入库）
 .browser_profile/
 # 真实采集结果与调试快照（按需保留本地，不随代码提交）
+# 采集原始明细（体积大、可重采，不入库）
 data/raw_goods.csv
-data/clean_goods.csv
-data/bili_goods.csv
-data/jp_official_goods.csv
-data/qiandao_goods.csv
+# 说明：clean_goods.csv / bili_goods.csv / jp_official_goods.csv / qiandao_goods.csv
+# 体积小且是看板运行必需，随仓库发布，便于 Streamlit Cloud 直接读到真实样本
 data/*backup*.csv
 data/bili_goods_origin874.csv
 data/_crawl.*
