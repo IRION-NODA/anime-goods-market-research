@@ -1504,17 +1504,17 @@ with tab_chat:
         st.session_state["price_pool"] = build_price_pool(df_all)
     chat_pool = st.session_state["price_pool"]
 
-    with st.expander("模型设置", expanded=False):
-        api_key = st.text_input(
-            "DeepSeek API Key",
-            value=os.getenv("DEEPSEEK_API_KEY", ""),
-            type="password",
-            key="ds_api_key",
-            help="仅存在本次会话，不写入文件。留空则使用纯检索模式（关键词搜索 + 平台汇总表）。",
-        )
+    with st.expander("模型状态", expanded=False):
+        api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        if api_key:
+            st.success("已连接 DeepSeek（deepseek-chat），密钥来自环境变量 DEEPSEEK_API_KEY。")
+        else:
+            st.info(
+                "未检测到环境变量 DEEPSEEK_API_KEY，当前为纯检索模式（关键词搜索 + 平台汇总表）。"
+                "设置该环境变量后重启看板即可启用模型回答。"
+            )
         st.caption(
             f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。"
-            "填入 Key 后由模型先调用检索工具、再组织回答；留空则直接返回检索结果表。"
         )
 
     ex_cols = st.columns(3)

@@ -16,3 +16,6 @@ bili_err.log
 streamlit_out.log
 streamlit_err.log
 _probe_*.py
+
+# 本地密钥（禁止入库）
+.streamlit/secrets.toml
