@@ -14,4 +14,4 @@ crawl_err.log
 bili.log
 bili_err.log
 streamlit_out.log
-streamlit_err.log
+streamlit_err.log_probe_*.py
