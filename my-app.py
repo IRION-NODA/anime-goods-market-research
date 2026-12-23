@@ -1853,12 +1853,10 @@ with tab3:
 # M4 格局对比
 # ----------------------------------------------------------------------------
 with tab4:
-    st.markdown("#### 格局对比：国谷与日谷、国产 IP 与进口 IP")
-
-    st.markdown("#### 格局对比：同一平台内的国谷 vs 日谷")
+    st.markdown("#### 格局对比：同一平台内的国谷 vs 日谷价格")
     st.caption(
-        "口径：只在**同一个平台内部**比较国谷与日谷。第三方成交价（淘宝/天猫）与官方定价（B站会员购、日本官方）价格体系不同，"
-        "跨平台合并会把渠道差异算进 IP 差异里；分平台比较后，国谷与日谷的差异才只反映 IP 本身。"
+        "口径：只用**价格**比较，且只在**同一个平台内部**比较。B站会员购与日本官方只有官方定价、没有成交量字段，"
+        "用价格可以让四个渠道落在同一维度上；分平台比较则排除了渠道定价体系的差异，剩下的价差才反映 IP 本身。"
     )
 
     IP_COLORS = {"国谷": COLOR_ACTUAL, "日谷": "#F58518"}
@@ -1868,19 +1866,16 @@ with tab4:
         st.caption("当前筛选后没有国谷 / 日谷样本，无法进行格局对比。")
         plat = pd.DataFrame()
     else:
-        if "成交额" not in gg.columns:
-            gg["成交额"] = gg["价格"] * gg["销量"]
         plat = (
-            gg.groupby(["平台", "IP来源"], as_index=False)
-            .agg(商品数=("价格", "size"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
+            gg.groupby(["平台", "IP来源"], as_index=False)["价格"]
+            .agg(
+                商品数="size",
+                均价_元="mean",
+                中位价_元="median",
+                P25=lambda s: s.quantile(0.25),
+                P75=lambda s: s.quantile(0.75),
+            )
         )
-        plat["均价_元"] = (plat["成交额"] / plat["销量"]).replace([np.inf, -np.inf], np.nan)
-        _s = plat.groupby("平台")["销量"].transform("sum")
-        _t = plat.groupby("平台")["成交额"].transform("sum")
-        plat["平台内销量占比_%"] = (plat["销量"] / _s * 100).where(_s > 0, np.nan).round(1)
-        plat["平台内成交额占比_%"] = (plat["成交额"] / _t * 100).where(_t > 0, np.nan).round(1)
-        plat["成交额_万元"] = (plat["成交额"] / 10000).round(2)
-
         _order = [p for p in PLATFORM_ORDER if p in set(plat["平台"])]
         _order += [p for p in plat["平台"].unique() if p not in _order]
         plat["平台"] = pd.Categorical(plat["平台"], categories=_order, ordered=True)
@@ -1889,38 +1884,38 @@ with tab4:
         c1, c2 = st.columns(2)
         with c1:
             fig = px.bar(
-                plat, x="平台", y="销量", color="IP来源", barmode="group",
-                text="销量", color_discrete_map=IP_COLORS,
-                title="各平台内 国谷 vs 日谷 销量（件）",
-            )
-            fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
-            fig.update_layout(
-                xaxis=dict(type="category", title=""),
-                yaxis_title="销量（件）", legend_title="", margin=dict(t=60),
-            )
-            st.plotly_chart(fig, width="stretch")
-
-        with c2:
-            fig = px.bar(
-                plat, x="平台", y="成交额_万元", color="IP来源", barmode="group",
-                text="成交额_万元", color_discrete_map=IP_COLORS,
-                title="各平台内 国谷 vs 日谷 成交额（万元）",
+                plat, x="平台", y="中位价_元", color="IP来源", barmode="group",
+                text="中位价_元", color_discrete_map=IP_COLORS,
+                title="各平台内 国谷 vs 日谷 价格中位数（元）",
             )
             fig.update_traces(texttemplate="%{text:,.1f}", textposition="outside")
             fig.update_layout(
                 xaxis=dict(type="category", title=""),
-                yaxis_title="成交额（万元）", legend_title="", margin=dict(t=60),
+                yaxis_title="中位价（元）", legend_title="", margin=dict(t=60),
             )
             st.plotly_chart(fig, width="stretch")
-            st.caption("B站会员购与日本官方只有官方定价、无成交字段，其成交额按 0 计，故该图实际只反映淘宝 / 天猫。")
+
+        with c2:
+            fig = px.box(
+                gg, x="平台", y="价格", color="IP来源",
+                color_discrete_map=IP_COLORS, points=False,
+                title="各平台内 价格分布（箱线图，元）",
+            )
+            fig.update_layout(
+                xaxis=dict(type="category", title="", categoryorder="array", categoryarray=_order),
+                yaxis=dict(type="log", title="价格（元，对数轴）"), legend_title="",
+                boxmode="group", margin=dict(t=60),
+            )
+            st.plotly_chart(fig, width="stretch")
 
         st.dataframe(
-            plat[["平台", "IP来源", "商品数", "销量", "成交额_万元", "均价_元",
-                  "平台内销量占比_%", "平台内成交额占比_%"]].round(2),
+            plat[["平台", "IP来源", "商品数", "均价_元", "中位价_元", "P25", "P75"]].round(1),
             hide_index=True,
             width="stretch",
         )
-        st.caption("注：「商品数」为该平台内该 IP 来源的商品条数；官方渠道只计商品数与定价，不计销量与成交额。")
+        st.caption(
+            "注：谷子价格长尾明显（手办可达千元级），均值易被高价商品拉高，故以**中位数**为主比较口径，箱线图展示四分位区间。"
+        )
 
     # 关联性检验：品类 × IP 来源（可选依赖 scipy）
     st.markdown("**品类与 IP 来源的关联性检验**")
@@ -1948,32 +1943,38 @@ with tab4:
     st.markdown("**供给侧信号：总量扩张、经营分化**")
     st.dataframe(SUPPLY_SIDE, hide_index=True, width="stretch")
 
-    # 平台内倍数：只看有成交额的平台（淘宝 / 天猫）
+    # 平台内价格对比：中位数倍数（B站/日本官方也参与，因都有价格）
     _lines: list[str] = []
     if not plat.empty:
         for _p in _order:
             _sub = plat[plat["平台"] == _p]
             _d = _sub[_sub["IP来源"] == "国谷"]
             _i = _sub[_sub["IP来源"] == "日谷"]
-            if _d.empty or _i.empty:
+            if _d.empty and _i.empty:
                 continue
-            if float(_d["成交额"].iloc[0]) > 0 and float(_i["成交额"].iloc[0]) > 0:
-                _r = float(_d["成交额"].iloc[0]) / float(_i["成交额"].iloc[0])
-                _rel = f"国谷 {_r:.1f} 倍于日谷" if _r >= 1 else f"日谷 {1 / _r:.1f} 倍于国谷"
+            if _d.empty or _i.empty:
+                _only = _i if _d.empty else _d
+                _name = "日谷" if _d.empty else "国谷"
                 _lines.append(
-                    f"样本内{_p}：国谷成交额 {float(_d['成交额_万元'].iloc[0]):,.1f} 万元、"
-                    f"日谷 {float(_i['成交额_万元'].iloc[0]):,.1f} 万元，{_rel}"
+                    f"样本内{_p}：只有{_name} {int(_only['商品数'].iloc[0])} 件，"
+                    f"中位价 {float(_only['中位价_元'].iloc[0]):.1f} 元，无同平台对照"
                 )
-            else:
+                continue
+            _dm = float(_d["中位价_元"].iloc[0])
+            _im = float(_i["中位价_元"].iloc[0])
+            if _im > 0 and _dm > 0:
+                _r = _dm / _im
+                _rel = f"国谷中位价高 {_r:.1f} 倍" if _r >= 1 else f"日谷中位价高 {1 / _r:.1f} 倍"
                 _lines.append(
-                    f"样本内{_p}：国谷 {int(_d['商品数'].iloc[0])} 件 / 日谷 {int(_i['商品数'].iloc[0])} 件"
-                    "（官方渠道无成交额，仅比较商品数与定价）"
+                    f"样本内{_p}：国谷中位价 {_dm:.1f} 元（{int(_d['商品数'].iloc[0])} 件）、"
+                    f"日谷 {_im:.1f} 元（{int(_i['商品数'].iloc[0])} 件），{_rel}"
                 )
 
-    _cmp_txt = "；".join(_lines) if _lines else "当前筛选下可比平台样本不足，暂不比较平台内倍数"
+    _cmp_txt = "；".join(_lines) if _lines else "当前筛选下可比平台样本不足，暂不比较平台内价差"
     st.info(
-        f"**M4 结论（平台内对比）**：{_cmp_txt}。"
-        "同一平台内的差异排除了渠道定价体系的影响；报告口径 2025Q1 闲鱼国谷交易额为日谷 1.2 倍，可作为外部参照。",
+        f"**M4 结论（平台内价格对比）**：{_cmp_txt}。"
+        "同一平台内的价差排除了渠道定价体系与成交量口径的影响；"
+        "报告口径 2025Q1 闲鱼国谷交易额为日谷 1.2 倍，交易额差异更多来自销量而非单价。",
         icon="📌",
     )
 
