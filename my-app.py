@@ -436,6 +436,31 @@ def load_jp() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def merge_jp_official(df: pd.DataFrame) -> pd.DataFrame:
+    """把日本官方定价按参考汇率折算后并入主表，作为与淘宝/天猫并列的平台。
+    日本官方无公开成交数据，销量记 0（不计入销量与成交额），仅价格参与分析。"""
+    jp = load_jp()
+    if jp.empty or df is None or df.empty:
+        return df
+    add = pd.DataFrame(
+        {
+            "商品名称": jp["商品名称"].astype(str),
+            "品类": jp["品类"].astype(str),
+            "价格": jp["价格_元"],
+            "销量": 0,
+            "IP来源": "日谷",
+            "平台": "日本官方",
+            "采集日期": jp["采集日期"] if "采集日期" in jp.columns else "",
+        }
+    )
+    for col in df.columns:
+        if col not in add.columns:
+            add[col] = np.nan
+    merged = pd.concat([df, add[df.columns]], ignore_index=True)
+    merged["销量"] = pd.to_numeric(merged["销量"], errors="coerce").fillna(0).round().astype(int)
+    return merged
+
+
 # ----------------------------------------------------------------------------
 # 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
 # ----------------------------------------------------------------------------DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
@@ -473,6 +498,10 @@ def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
             t["平台"] = "淘宝"
         t["热度"] = t["销量"] if "销量" in t.columns else np.nan
         t["热度口径"] = "人付款"
+        is_jp = t["平台"].astype(str).str.contains("日本官方", na=False)
+        if is_jp.any():
+            t.loc[is_jp, "热度"] = np.nan
+            t.loc[is_jp, "热度口径"] = "无公开成交"
         frames.append(t)
 
     bili = load_bili()
@@ -859,6 +888,12 @@ def price_cross(df: pd.DataFrame) -> pd.DataFrame:
 
 df_all, data_source_note = load_goods()
 
+# 日本官方渠道按汇率折算后并入主样本，作为可与淘宝/天猫齐平的平台
+_jp_count = len(load_jp())
+if _jp_count:
+    df_all = merge_jp_official(df_all)
+    data_source_note = f"{data_source_note}｜并入日本官方渠道 {_jp_count} 条（按 1 日元≈0.048 元折算）"
+
 if df_all.empty:
     st.error("商品数据为空：请检查 data/ 目录下的 clean_goods.csv 或 raw_goods.csv。")
     st.stop()
@@ -1122,7 +1157,10 @@ with tab2:
             hide_index=True,
             width="stretch",
         )
-        st.caption(f"样本量 {len(f)} 条；占比为该筛选样本内的相对结构，不外推总体。")
+        st.caption(
+            f"样本量 {len(f)} 条；占比为该筛选样本内的相对结构，不外推总体。"
+            "日本官方渠道无公开成交数据，销量与成交额按 0 计——其条数计入商品数，但不计入销量占比。"
+        )
 
         if not struct.empty:
             top = struct.iloc[0]
@@ -1348,75 +1386,12 @@ with tab3:
         icon="📌",
     )
 
-    st.divider()
-    st.markdown("**市场价格对照：日本官方一手定价 vs 淘宝/天猫第三方价**")
-    jp = load_jp()
-    if jp.empty:
+    _jp_n = len(load_jp())
+    if _jp_n:
         st.caption(
-            "未找到 `data/jp_official_goods.csv`。运行 `python scripts/fetch_anime_jp.py` 采集后刷新本页。"
-        )
-    else:
-        j1, j2, j3 = st.columns(3)
-        j1.metric("日本官方样本", f"{len(jp):,} 条")
-        j2.metric("日本官方中位", f"{jp['价格_元'].median():,.1f} 元", f"{jp['价格_日元'].median():,.0f} 円")
-        j3.metric(
-            "淘宝/天猫中位",
-            f"{f['价格'].median():,.1f} 元",
-            f"当前样本 {len(f)} 条",
-            delta_color="off",
-        )
-
-        jp_med = jp.groupby("品类", as_index=False)["价格_元"].median().rename(columns={"价格_元": "日本官方"})
-        t_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝/天猫"})
-        mkt = jp_med.merge(t_med, on="品类", how="outer")
-        mkt["国内/日本"] = (mkt["淘宝/天猫"] / mkt["日本官方"].replace(0, np.nan)).round(2)
-        mkt = mkt.sort_values("日本官方", ascending=False)
-
-        st.dataframe(mkt.round(1), hide_index=True, width="stretch")
-
-        mkt_chart = mkt.melt(id_vars="品类", var_name="价格类型", value_name="中位价").dropna()
-        if not mkt_chart.empty:
-            fig = px.bar(
-                mkt_chart,
-                x="品类",
-                y="中位价",
-                color="价格类型",
-                barmode="group",
-                text="中位价",
-                title="同品类价格中位数：日本官方一手价 vs 淘宝/天猫第三方价",
-                color_discrete_sequence=["#4E79A7", COLOR_ACTUAL],
-            )
-            fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
-            fig.update_layout(
-                yaxis_title="价格（元/件，日元按参考汇率折算）",
-                xaxis_title="",
-                legend=dict(orientation="h", y=1.12, title=""),
-                margin=dict(t=80),
-            )
-            st.plotly_chart(fig, width="stretch")
-
-        st.caption(
-            "口径：日本官方为日本通贩站点含税一手定价（Animate／Animate Store／Good Smile 等），"
-            "按 1 日元 ≈ 0.048 元折算，**未含国际运费、代购费与关税**；已剔除整盒 BOX 套装与列表页。"
-            "淘宝/天猫为第三方流通价（成交口径），含散货与非授权商品，价格通常低于一手定价。"
-        )
-
-        both = mkt.dropna(subset=["日本官方", "淘宝/天猫"])
-        if not both.empty:
-            gap = both.loc[both["日本官方"].idxmax()]
-            st.info(
-                f"**价格对照结论**：可比品类中，国内第三方中位价约为日本一手价的 "
-                f"**{both['国内/日本'].median():.0%}**；其中「{gap['品类']}」日本官方 "
-                f"{gap['日本官方']:.1f} 元、国内 {gap['淘宝/天猫']:.1f} 元。"
-                "价差主要来自授权层级、渠道加价与散货/非授权供给，需结合品类单独解读。",
-                icon="📌",
-            )
-
-        st.markdown("**日本官方定价明细（前 20 条）**")
-        st.dataframe(
-            jp[["商品名称", "品类", "价格_日元", "价格_元", "站点"]].head(20),
-            hide_index=True,
-            width="stretch",
+            f"本页价格轴已包含日本官方渠道（Animate／Animate Store／Good Smile 等）{_jp_n} 条，"
+            "按 1 日元 ≈ 0.048 元折算为人民币后与淘宝/天猫同轴比较；"
+            "该渠道无公开成交数据，不参与销量与成交额统计。"
         )
 
 # ----------------------------------------------------------------------------
@@ -1746,10 +1721,10 @@ with tab5:
              f"{len(bili_for_note)} 条" if not bili_for_note.empty else "未采集",
              "官方自营与授权代理：官方定价 + 人想要",
              "仅作价格与热度参照，不参与结构占比与成交额统计"),
-            ("日本官方渠道（参照）",
+            ("日本官方渠道（Animate 等）",
              f"{len(load_jp())} 条" if not load_jp().empty else "未采集",
-             "Animate／Animate Store／Good Smile 等日本官网含税定价（日元折人民币）",
-             "仅作跨境价格层级参照，未含运费与代购费，不参与任何结构统计"),
+             "日本通贩站点含税定价，按 1 日元≈0.048 元折算",
+             "已并入主样本，与淘宝/天猫同轴参与价格分析；无成交数据，销量记 0"),
         ],
         columns=["渠道", "样本量", "口径", "在看板中的用途"],
     )
