@@ -1348,6 +1348,77 @@ with tab3:
         icon="📌",
     )
 
+    st.divider()
+    st.markdown("**市场价格对照：日本官方一手定价 vs 淘宝/天猫第三方价**")
+    jp = load_jp()
+    if jp.empty:
+        st.caption(
+            "未找到 `data/jp_official_goods.csv`。运行 `python scripts/fetch_anime_jp.py` 采集后刷新本页。"
+        )
+    else:
+        j1, j2, j3 = st.columns(3)
+        j1.metric("日本官方样本", f"{len(jp):,} 条")
+        j2.metric("日本官方中位", f"{jp['价格_元'].median():,.1f} 元", f"{jp['价格_日元'].median():,.0f} 円")
+        j3.metric(
+            "淘宝/天猫中位",
+            f"{f['价格'].median():,.1f} 元",
+            f"当前样本 {len(f)} 条",
+            delta_color="off",
+        )
+
+        jp_med = jp.groupby("品类", as_index=False)["价格_元"].median().rename(columns={"价格_元": "日本官方"})
+        t_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝/天猫"})
+        mkt = jp_med.merge(t_med, on="品类", how="outer")
+        mkt["国内/日本"] = (mkt["淘宝/天猫"] / mkt["日本官方"].replace(0, np.nan)).round(2)
+        mkt = mkt.sort_values("日本官方", ascending=False)
+
+        st.dataframe(mkt.round(1), hide_index=True, width="stretch")
+
+        mkt_chart = mkt.melt(id_vars="品类", var_name="价格类型", value_name="中位价").dropna()
+        if not mkt_chart.empty:
+            fig = px.bar(
+                mkt_chart,
+                x="品类",
+                y="中位价",
+                color="价格类型",
+                barmode="group",
+                text="中位价",
+                title="同品类价格中位数：日本官方一手价 vs 淘宝/天猫第三方价",
+                color_discrete_sequence=["#4E79A7", COLOR_ACTUAL],
+            )
+            fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
+            fig.update_layout(
+                yaxis_title="价格（元/件，日元按参考汇率折算）",
+                xaxis_title="",
+                legend=dict(orientation="h", y=1.12, title=""),
+                margin=dict(t=80),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        st.caption(
+            "口径：日本官方为日本通贩站点含税一手定价（Animate／Animate Store／Good Smile 等），"
+            "按 1 日元 ≈ 0.048 元折算，**未含国际运费、代购费与关税**；已剔除整盒 BOX 套装与列表页。"
+            "淘宝/天猫为第三方流通价（成交口径），含散货与非授权商品，价格通常低于一手定价。"
+        )
+
+        both = mkt.dropna(subset=["日本官方", "淘宝/天猫"])
+        if not both.empty:
+            gap = both.loc[both["日本官方"].idxmax()]
+            st.info(
+                f"**价格对照结论**：可比品类中，国内第三方中位价约为日本一手价的 "
+                f"**{both['国内/日本'].median():.0%}**；其中「{gap['品类']}」日本官方 "
+                f"{gap['日本官方']:.1f} 元、国内 {gap['淘宝/天猫']:.1f} 元。"
+                "价差主要来自授权层级、渠道加价与散货/非授权供给，需结合品类单独解读。",
+                icon="📌",
+            )
+
+        st.markdown("**日本官方定价明细（前 20 条）**")
+        st.dataframe(
+            jp[["商品名称", "品类", "价格_日元", "价格_元", "站点"]].head(20),
+            hide_index=True,
+            width="stretch",
+        )
+
 # ----------------------------------------------------------------------------
 # M4 格局对比
 # ----------------------------------------------------------------------------
@@ -1575,58 +1646,6 @@ with tab_bili:
             hide_index=True,
             width="stretch",
         )
-
-        st.divider()
-        st.markdown("**日方官方定价参照（Animate／Animate Store／Good Smile 等日本官网）**")
-        jp = load_jp()
-        if jp.empty:
-            st.caption(
-                "未找到 `data/jp_official_goods.csv`。运行 `python scripts/fetch_anime_jp.py` 采集后刷新本页。"
-            )
-        else:
-            j1, j2, j3 = st.columns(3)
-            j1.metric("日本官方在售样本", f"{len(jp):,} 条")
-            j2.metric("日元中位价", f"{jp['价格_日元'].median():,.0f} 円")
-            j3.metric("折人民币中位", f"{jp['价格_元'].median():,.1f} 元")
-
-            jp_med = jp.groupby("品类", as_index=False)["价格_元"].median().rename(columns={"价格_元": "日本官方"})
-            b_med = bili.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "B站会员购"})
-            t_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝第三方"})
-            tri = jp_med.merge(b_med, on="品类", how="outer").merge(t_med, on="品类", how="outer")
-            tri = tri.sort_values("日本官方", ascending=False)
-
-            st.dataframe(tri.round(1), hide_index=True, width="stretch")
-
-            tri_chart = tri.melt(id_vars="品类", var_name="渠道", value_name="中位价").dropna()
-            if not tri_chart.empty:
-                fig = px.bar(
-                    tri_chart,
-                    x="品类",
-                    y="中位价",
-                    color="渠道",
-                    barmode="group",
-                    text="中位价",
-                    title="同品类中位价三渠道对照：日本官方 / B站会员购 / 淘宝第三方",
-                    color_discrete_sequence=["#4E79A7", "#FB7299", COLOR_ACTUAL],
-                )
-                fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
-                fig.update_layout(
-                    yaxis_title="价格（元/件，日元按参考汇率折算）",
-                    xaxis_title="",
-                    legend=dict(orientation="h", y=1.12, title=""),
-                    margin=dict(t=80),
-                )
-                st.plotly_chart(fig, width="stretch")
-
-            st.caption(
-                "口径：日本官方为含税在售定价，按 1 日元 ≈ 0.048 元折算，**未含国际运费、代购费与关税**；"
-                "已剔除整盒 BOX 套装、列表页与无价格条目。"
-            )
-            st.dataframe(
-                jp[["商品名称", "品类", "价格_日元", "价格_元", "站点"]].head(20),
-                hide_index=True,
-                width="stretch",
-            )
 
         st.info(
             "**渠道结论**：B 站会员购以官方定价售卖，吧唧与亚克力类单价集中在数十元区间，"
