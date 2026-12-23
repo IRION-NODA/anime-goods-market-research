@@ -88,12 +88,36 @@ DERIVED_CAGR = (
     DERIVED_MARKET["规模_亿元"].iloc[1] / DERIVED_MARKET["规模_亿元"].iloc[0]
 ) ** (1 / 7) - 1
 
-# 品类结构报告口径：闲鱼 2025Q1（销量口径）
+# 品类结构报告口径：《2025闲鱼谷子趋势报告》2025Q1 成交额占比
 CATEGORY_YUYU = pd.DataFrame(
     {
         "品类": ["吧唧（徽章）", "纸制品", "亚克力制品", "其他"],
         "占比_%": [64.0, 19.0, 12.0, 5.0],
-        "来源": ["闲鱼，2025"] * 4,
+        "来源": ["《2025闲鱼谷子趋势报告》，2025Q1"] * 4,
+    }
+)
+
+# 纸制品内部结构：同报告 2025Q1 成交占比，箭头为环比 2024 年变化方向
+PAPER_DETAIL = pd.DataFrame(
+    {
+        "细分": ["拍立得", "色纸", "明信片", "透卡", "相卡", "镭射票"],
+        "占比_%": [27.0, 20.0, 18.0, 16.0, 12.0, 7.0],
+        "变化": ["—", "上升", "上升", "上升", "上升", "—"],
+    }
+)
+
+# 人群与消费频次：同报告
+YUYU_AUDIENCE = pd.DataFrame(
+    {
+        "指标": [
+            "女性消费者占比（2023 → 2025Q1）",
+            "月均吃谷次数",
+            "单次消费金额",
+            "月均吃谷人数同比",
+            "主力人群",
+        ],
+        "数值": ["67% → 71% → 78%", "2.9 次", "超 100 元", "+97.2%", "00 后与 05 后并列"],
+        "来源": ["《2025闲鱼谷子趋势报告》"] * 5,
     }
 )
 
@@ -571,7 +595,7 @@ with tab2:
     st.markdown("#### 品类结构：为什么「吧唧」占据主导")
     mode = st.radio(
         "统计口径",
-        ["商品样本口径（当前筛选）", "报告口径（闲鱼 2025Q1 销量占比）"],
+        ["商品样本口径（当前筛选）", "报告口径（闲鱼 2025Q1 成交占比）"],
         horizontal=True,
     )
 
@@ -649,7 +673,7 @@ with tab2:
                 names="品类",
                 values="占比_%",
                 hole=0.45,
-                title="闲鱼口径品类销量占比（2025Q1）",
+                title="闲鱼口径品类成交占比（2025Q1）",
             )
             fig.update_traces(textinfo="label+percent")
             st.plotly_chart(fig, width="stretch")
@@ -670,17 +694,50 @@ with tab2:
         st.markdown("**两套口径的差异（正说明需要统一、可复现的口径）**")
         cmp_df = pd.DataFrame(
             {
-                "口径": ["闲鱼 2025Q1（销量）", "戴俊骋 2025（人民论坛）"],
-                "吧唧占比": ["约 64%", "约 40%"],
-                "纸制品/卡牌占比": ["纸制品约 19%", "卡牌类 30%—40%"],
-                "亚克力占比": ["约 12%", "—"],
-                "其他": ["约 5%", "约 20%"],
+                "口径": ["闲鱼 2025Q1（成交额）", "戴俊骋 2025（人民论坛）"],
+                "吧唧占比": ["64%", "约 40%"],
+                "纸制品/卡牌占比": ["纸制品 19%", "卡牌类 30%—40%"],
+                "亚克力占比": ["12%", "—"],
+                "其他": ["5%", "约 20%"],
             }
         )
         st.dataframe(cmp_df, hide_index=True, width="stretch")
-        st.caption("差异主要源于统计平台与品类划分方式不同：二手平台销量口径、媒体评论口径与电商成交口径不可直接比较。")
+        st.caption(
+            "差异主要源于统计平台与品类划分方式不同：二手平台成交口径、媒体评论口径与"
+            "本看板电商成交口径不可直接比较。"
+        )
+
+        st.markdown("**纸制品内部结构（闲鱼 2025Q1 成交占比）**")
+        d1, d2 = st.columns([3, 2])
+        with d1:
+            fig = px.bar(
+                PAPER_DETAIL,
+                x="占比_%",
+                y="细分",
+                orientation="h",
+                text="占比_%",
+                title="纸制品细分品类占比",
+                color_discrete_sequence=["#F2C14E"],
+            )
+            fig.update_traces(texttemplate="%{text:.0f}%", textposition="outside")
+            fig.update_layout(
+                xaxis_title="占比（%）",
+                yaxis_title="",
+                yaxis=dict(categoryorder="total ascending"),
+                showlegend=False,
+                margin=dict(t=50, b=10),
+            )
+            st.plotly_chart(fig, width="stretch")
+        with d2:
+            st.dataframe(PAPER_DETAIL, hide_index=True, width="stretch")
+            st.caption("「变化」为 2025Q1 相对 2024 年全年成交占比的方向。")
+
+        st.markdown("**消费人群与频次**")
+        st.dataframe(YUYU_AUDIENCE, hide_index=True, width="stretch")
+
         st.info(
-            "**M2 结论**：报告口径下吧唧（徽章）占据主导份额，纸制品、亚克力与卡牌紧随其后；"
+            "**M2 结论**：报告口径下吧唧（徽章）以 64% 的成交占比占据主导，纸制品 19%、"
+            "亚克力 12%；纸制品内部向轻量化、易携带的拍立得、色纸、明信片集中。"
             "不同平台与划分方式下占比差异较大，需结合统一口径解读。",
             icon="📌",
         )

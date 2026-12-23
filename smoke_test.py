@@ -23,5 +23,5 @@ dump(at, "可能为空")
 
 # 3) 恢复默认，切换到报告口径
 at2 = AppTest.from_file("my-app.py", default_timeout=240).run()
-at2.radio[0].set_value("报告口径（闲鱼 2025Q1 销量占比）").run()
+at2.radio[0].set_value("报告口径（闲鱼 2025Q1 成交占比）").run()
 dump(at2, "报告口径")
