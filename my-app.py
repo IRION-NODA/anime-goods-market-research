@@ -60,6 +60,10 @@ PRICE_FLOOR = 0.3
 # 定制印刷类商品（来图定制、自印、DIY、打印等）非正版流通品，价格与正版不可比，统一剔除
 CUSTOM_PATTERN = "定制|定做|订做|来图|自印|自制|代打|DIY|diy|打印|素材包|电子版|模板"
 
+# 研究范围：只看吧唧 / 纸制品 / 亚克力 / 毛绒 / 手办 五类实物周边
+# 卡牌（トレカ / 收藏卡 / 卡包）属集换式卡牌，不属于动漫周边谷子，整体排除
+CATEGORY_EXCLUDE = ["卡牌"]
+
 FIELD_DICT = pd.DataFrame(
     [
         ("商品名称", "文本", "标识与记录核对"),
@@ -412,6 +416,7 @@ def load_bili() -> pd.DataFrame:
     df["想要人数"] = df["想要人数"].map(_parse_number) if "想要人数" in df.columns else np.nan
     df = df.dropna(subset=["品类", "价格", "IP来源"])
     df = df[df["价格"] >= PRICE_FLOOR]  # 剔除定金链接等 0 元异常价
+    df = df[~df["品类"].astype(str).isin(CATEGORY_EXCLUDE)]  # 卡牌不在研究范围
     if not df.empty and "商品名称" in df.columns:
         keep = ~df["商品名称"].astype(str).str.contains(CUSTOM_PATTERN, na=False, regex=True)
         if keep.sum() > 0:
@@ -947,6 +952,12 @@ if _bili_count:
 if df_all.empty:
     st.error("商品数据为空：请检查 data/ 目录下的 clean_goods.csv 或 raw_goods.csv。")
     st.stop()
+
+# 品类口径：只看吧唧 / 纸制品 / 亚克力 / 毛绒 / 手办 五类实物周边（卡牌已在加载时排除）
+_removed_by_cat = df_all["品类"].astype(str).isin(CATEGORY_EXCLUDE).sum()
+if _removed_by_cat:
+    df_all = df_all.loc[~df_all["品类"].astype(str).isin(CATEGORY_EXCLUDE)].reset_index(drop=True)
+    data_source_note = f"{data_source_note}｜已排除卡牌类 {_removed_by_cat} 条（不在研究范围）"
 
 # ----------------------------------------------------------------------------
 # 3. M5 自助筛选（侧边栏）
@@ -1716,7 +1727,8 @@ with tab5:
         f"2. 价格统一为元/件，区间价取首个报价；低于 {PRICE_FLOOR:.1f} 元的电子文件、单件引流或异常报价予以剔除；销量文本支持「万 / 千 / k」单位换算为件；\n"
         "3. 标题含「定制 / 定做 / 来图 / 自印 / 自制 / DIY / 打印 / 素材包 / 模板 / 电子版」的**定制印刷类商品**整体剔除——"
         "这类是无授权自制、来图打印的非正版流通品，价格仅为印刷成本，会显著拉低正版价格分布；\n"
-        "4. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
+        "4. 品类按标题关键词归并为吧唧（徽章）、纸制品、亚克力制品、毛绒、手办五类，未命中记「其他」；"
+        "**卡牌类（トレカ / 收藏卡 / 卡包）属集换式卡牌，不属于动漫周边研究对象，加载时整体排除**；\n"
         "5. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
         "6. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
         "7. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量；"

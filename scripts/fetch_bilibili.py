@@ -30,7 +30,7 @@ APP_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = APP_DIR / "data"
 OUT_FILE = DATA_DIR / "bili_goods.csv"
 
-KEYWORDS = ["吧唧", "徽章", "亚克力立牌", "色纸", "手办", "毛绒", "卡牌", "谷子"]
+KEYWORDS = ["吧唧", "徽章", "亚克力立牌", "色纸", "手办", "毛绒", "谷子"]
 PAGES = 3
 HEADLESS = True
 SCROLL_STEPS = 4
