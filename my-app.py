@@ -2058,25 +2058,29 @@ with tab_bili:
             st.plotly_chart(fig, width="stretch")
 
         st.markdown("**官方渠道 vs 电商第三方：同品类价格中位数对照**")
-        taobao_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝中位价"})
+        # 对照的第三方口径只取淘宝/天猫，不能用全样本 f（f 里已并入 B站自身，会自己跟自己比）
+        third = f[f["平台"].isin(["淘宝", "天猫"])]
+        third_med = third.groupby("品类", as_index=False)["价格"].median().rename(
+            columns={"价格": "第三方中位价"}
+        )
         bili_med = (
             bili.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "B站中位价"})
         )
-        compare = taobao_med.merge(bili_med, on="品类", how="outer")
+        compare = third_med.merge(bili_med, on="品类", how="outer")
         compare = compare.dropna(subset=["品类"])
-        if {"淘宝中位价", "B站中位价"}.issubset(compare.columns):
-            compare["价差（B站−淘宝）"] = compare["B站中位价"] - compare["淘宝中位价"]
-            compare["B站/淘宝"] = (
-                compare["B站中位价"] / compare["淘宝中位价"].replace(0, np.nan)
+        if {"第三方中位价", "B站中位价"}.issubset(compare.columns):
+            compare["价差（B站−第三方）"] = compare["B站中位价"] - compare["第三方中位价"]
+            compare["B站/第三方"] = (
+                compare["B站中位价"] / compare["第三方中位价"].replace(0, np.nan)
             ).round(2)
             compare = compare.sort_values("B站中位价", ascending=False)
             st.dataframe(compare.round(1), hide_index=True, width="stretch")
 
-            both = compare.dropna(subset=["淘宝中位价", "B站中位价"])
+            both = compare.dropna(subset=["第三方中位价", "B站中位价"])
             if not both.empty:
                 chart_df = both.melt(
                     id_vars="品类",
-                    value_vars=["淘宝中位价", "B站中位价"],
+                    value_vars=["第三方中位价", "B站中位价"],
                     var_name="渠道",
                     value_name="中位价",
                 )
@@ -2087,7 +2091,7 @@ with tab_bili:
                     color="渠道",
                     barmode="group",
                     text="中位价",
-                    title="同品类价格中位数：淘宝第三方 vs B站官方",
+                    title="同品类价格中位数：第三方（淘宝/天猫） vs B站官方",
                     color_discrete_sequence=[COLOR_ACTUAL, "#FB7299"],
                 )
                 fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
