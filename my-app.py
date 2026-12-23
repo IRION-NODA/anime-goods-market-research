@@ -263,6 +263,9 @@ FIELD_DICT = pd.DataFrame(
         ("IP来源", "分类（国谷/日谷/其他IP/未知）", "国谷与日谷格局分析；其他IP 指美漫/韩游/潮玩等非国非日版权方"),
         ("IP授权", "文本（B站专用）", "会员购详情页登记的 IP 授权名，判定 IP 归属的主要依据"),
         ("平台", "文本", "渠道对照"),
+        ("店铺", "文本", "采集卡片上的店铺名；用于识别品牌直营与授权经销渠道"),
+        ("店铺类型", "分类（旗舰店/官方店/专卖店/专营店/其他店铺/未知）",
+         "品牌店铺与个人店铺分开看；官方渠道（B站、日本官方）记为官方店"),
         ("采集日期", "日期", "数据时效标注"),
         ("链接", "文本（采集辅助）", "商品详情溯源，不参与统计"),
         ("关键词", "文本（采集辅助）", "检索词溯源，不参与统计"),
@@ -495,6 +498,13 @@ NON_GOODS_PATTERN = (
     "|自封袋|密封袋|保护袋|开窗袋|包装袋|谷美架"
     "|围巾|手套|毛毯|盖毯|靠枕|坐垫|猫窝|宠物"
     "|车模|合金模型|雨伞|空白|签绘板|签名板|马克笔|画纸|卡纸"
+    # 联名快消品：IP 联名的食品饮料与日化被「XX 联名」关键词带进来，不是谷子
+    "|酸奶|牛奶|饮料|矿泉水|气泡水|奶茶|咖啡|茶包|零食|食品|饼干|巧克力|糖果|雪糕|冰淇淋"
+    "|洗发|沐浴|洗衣|纸巾|湿巾|口罩|驱蚊|牙膏|牙刷|面膜|香水|口红|护肤|护手霜"
+    # 联名文具与家居日用：日历、本子、冰箱贴、灯具、香氛、杯垫等，属日用品不属谷子
+    "|台历|日历|周历|月历|手撕历|打卡历|笔记本|记事本|日记本|活页本|装订本|本子"
+    "|冰箱贴|磁性贴|小夜灯|夜灯|香薰|香氛|杯垫|毛巾|擦手巾|手帕|浴巾"
+    "|领带夹|袖扣|腕表|手表|冲锋衣|外套|卫衣|T恤|连衣裙|袜子|帆布袋"
 )
 
 # 品牌自营周边（潮玩/餐饮/药企吉祥物等）：有品牌授权但不是动漫 IP 谷子，
@@ -629,6 +639,28 @@ def parse_price(text) -> float | None:
         return None
 
 
+def classify_shop(shop) -> str:
+    """按店铺名归类：旗舰店 / 专卖店 / 专营店 / 官方店 / 其他店铺 / 未知。
+
+    旗舰店与官方店由品牌方或授权方直营，价格更接近官方定价，也基本不出现来图定制。
+    """
+    s = "" if shop is None or (isinstance(shop, float) and np.isnan(shop)) else str(shop).strip()
+    if not s or s.lower() in ("nan", "none"):
+        return "未知"
+    if "旗舰店" in s:
+        return "旗舰店"
+    if "专卖店" in s:
+        return "专卖店"
+    if "专营店" in s:
+        return "专营店"
+    if "官方" in s:
+        return "官方店"
+    return "其他店铺"
+
+
+BRAND_SHOP_TYPES = ["旗舰店", "官方店", "专卖店", "专营店"]
+
+
 def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
     """统一数值类型、剔除关键字段缺失记录、去除分类字段首尾空格。"""
     df = df.copy()
@@ -651,6 +683,19 @@ def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
             df = df[keep]
     if "销量" in df.columns:
         df["销量"] = df["销量"].clip(lower=0).round().astype(int)
+    # 店铺维度：有店铺名就重算类型，缺店铺名（早期样本）统一记「未知」
+    if "店铺" in df.columns:
+        df["店铺"] = df["店铺"].fillna("").astype(str).str.strip()
+    if "店铺" in df.columns and not df.empty:
+        _has = df["店铺"] != ""
+        df["店铺类型"] = "未知"
+        df.loc[_has, "店铺类型"] = df.loc[_has, "店铺"].map(classify_shop)
+    elif "店铺类型" in df.columns:
+        df["店铺类型"] = df["店铺类型"].fillna("未知").astype(str).replace("", "未知")
+    if "店铺" in df.columns:
+        df.loc[~df["平台"].astype(str).isin(["淘宝", "天猫"]), "店铺"] = df.loc[
+            ~df["平台"].astype(str).isin(["淘宝", "天猫"]), "店铺"
+        ].replace("", "官方渠道")
     return df.reset_index(drop=True)
 
 
@@ -768,13 +813,16 @@ def merge_jp_official(df: pd.DataFrame) -> pd.DataFrame:
             "销量": 0,
             "IP来源": "日谷",
             "平台": "日本官方",
+            "店铺": "日本官方通贩站点",
+            "店铺类型": "官方店",
             "采集日期": jp["采集日期"] if "采集日期" in jp.columns else "",
         }
     )
     for col in df.columns:
         if col not in add.columns:
             add[col] = np.nan
-    merged = pd.concat([df, add[df.columns]], ignore_index=True)
+    _extra = [c for c in add.columns if c not in df.columns]
+    merged = pd.concat([df, add[df.columns.tolist() + _extra]], ignore_index=True)
     merged["销量"] = pd.to_numeric(merged["销量"], errors="coerce").fillna(0).round().astype(int)
     return merged
 
@@ -793,6 +841,8 @@ def merge_bili_official(df: pd.DataFrame) -> pd.DataFrame:
             "销量": 0,
             "IP来源": b["IP来源"].astype(str),
             "平台": "B站会员购",
+            "店铺": "哔哩哔哩会员购",
+            "店铺类型": "官方店",
             "想要人数": b["想要人数"] if "想要人数" in b.columns else np.nan,
             "采集日期": b["采集日期"] if "采集日期" in b.columns else "",
             "链接": b["链接"] if "链接" in b.columns else "",
@@ -1310,6 +1360,21 @@ with st.sidebar:
     sel_src = st.multiselect("IP 来源", all_src, default=all_src)
     sel_plat = st.multiselect("平台 / 渠道", all_plat, default=all_plat) if all_plat else []
 
+    has_shop = "店铺类型" in df_all.columns
+    if has_shop:
+        _shop_order = [s for s in ["旗舰店", "官方店", "专卖店", "专营店", "其他店铺", "未知"]
+                       if s in set(df_all["店铺类型"].astype(str))]
+        sel_shop = st.multiselect("店铺类型", _shop_order, default=_shop_order)
+        _tb_all = df_all[df_all["平台"].isin(["淘宝", "天猫"])]
+        _brand_n = int(_tb_all["店铺类型"].isin(BRAND_SHOP_TYPES).sum())
+        st.caption(
+            f"淘宝/天猫内品牌店铺（旗舰/官方/专卖/专营）{_brand_n:,} 条，"
+            f"占该两平台样本 {_brand_n / max(len(_tb_all), 1):.1%}；"
+            "只保留品牌店铺可排除个人店与来图印刷品的价格干扰。"
+        )
+    else:
+        sel_shop = []
+
     p_lo, p_hi = float(np.floor(df_all["价格"].min())), float(np.ceil(df_all["价格"].max()))
     if p_hi <= p_lo:  # 全部商品同价时滑块上下界不能相等
         p_hi = p_lo + 1.0
@@ -1344,6 +1409,8 @@ mask = (
 )
 if has_platform and sel_plat:
     mask &= df_all["平台"].isin(sel_plat)
+if has_shop and sel_shop:
+    mask &= df_all["店铺类型"].isin(sel_shop)
 f = df_all.loc[mask].copy()
 
 # ----------------------------------------------------------------------------
@@ -2331,6 +2398,49 @@ with tab_bili:
             "「官方/第三方」为 B站与日本官方合并后的中位价，除以淘宝+天猫合并中位价；"
             ">1 表示官方渠道更贵。两者定价机制不同（官方定价 vs 店铺成交价），差值不代表溢价或折价。"
         )
+
+        # ---- 店铺来源结构：品牌店铺 vs 其他店铺 ----
+        if "店铺类型" in ch.columns and ch["店铺类型"].notna().any():
+            st.markdown("**店铺来源结构：品牌店铺 vs 其他店铺**")
+            _st = ch.copy()
+            _st["店铺类型"] = _st["店铺类型"].fillna("未知").astype(str)
+            _cnt = (
+                _st.groupby(["平台", "店铺类型"]).size().unstack(fill_value=0).astype(int)
+            )
+            _cnt = _cnt.reindex(index=[p for p in _ordered if p in _cnt.index])
+            _cnt["合计"] = _cnt.sum(axis=1)
+            _med = (
+                _st.groupby(["平台", "店铺类型"])["价格"].median().unstack()
+            ).round(1)
+            _med = _med.reindex(index=[p for p in _ordered if p in _med.index])
+            cs1, cs2 = st.columns([1, 1])
+            with cs1:
+                st.caption("各平台店铺类型商品数（条）")
+                st.dataframe(_cnt, width="stretch")
+            with cs2:
+                st.caption("各平台店铺类型价格中位数（元/件）")
+                st.dataframe(
+                    _med.astype(object).where(_med.notna(), "—").astype(str),
+                    width="stretch",
+                )
+            _tb = ch[ch["平台"].isin(["淘宝", "天猫"])]
+            _brand = _tb[_tb["店铺类型"].isin(BRAND_SHOP_TYPES)]["价格"]
+            _other = _tb[~_tb["店铺类型"].isin(BRAND_SHOP_TYPES)]["价格"]
+            _brand_n = int(_tb["店铺类型"].isin(BRAND_SHOP_TYPES).sum())
+            _brand_share = _brand_n / max(len(_tb), 1)
+            _msg = (
+                f"淘宝/天猫内品牌店铺（旗舰/官方/专卖/专营）{_brand_n:,} 条，"
+                f"占两平台样本 {_brand_share:.1%}"
+            )
+            if len(_brand) and len(_other):
+                _msg += (
+                    f"；品牌店铺中位价 {_brand.median():.1f} 元，"
+                    f"其他店铺 {_other.median():.1f} 元（{len(_other)} 条）"
+                )
+            st.caption(
+                _msg + "。品牌店铺由品牌或授权方直营，价格更接近官方定价；"
+                "「其他店铺」含个人卖家与非授权经销，价格离散度更高，看板可只勾选品牌店铺做稳健性对照。"
+            )
 
         # ---- 跨平台热度对照 ----
         st.markdown("**跨平台热度对照：各平台能观测到的热度字段**")

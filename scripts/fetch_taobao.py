@@ -116,6 +116,25 @@ def classify_ip(title: str) -> str:
     return "未知"
 
 
+def classify_shop(shop: str) -> str:
+    """按店铺名归类：旗舰店 / 专卖店 / 专营店 / 官方店 / 其他 / 未知。
+
+    旗舰店与官方店由品牌或授权方直营，价格更接近官方定价，也更少出现来图定制。
+    """
+    s = (shop or "").strip()
+    if not s:
+        return "未知"
+    if "旗舰店" in s:
+        return "旗舰店"
+    if "专卖店" in s:
+        return "专卖店"
+    if "专营店" in s:
+        return "专营店"
+    if "官方" in s:
+        return "官方店"
+    return "其他店铺"
+
+
 def _clean_title(text: str) -> str:
     """截掉商品名之后的评价、价格、地区、促销等卡片杂文，保留标题主体。"""
     t = (text or "").strip()
@@ -170,18 +189,30 @@ KEYWORDS: list[str] = [
     "谷子 动漫周边",
     "二次元 周边 徽章",
     "动漫周边 礼物",
-    "痛包 谷美 吧唧",
+    "动漫徽章 正版",
+    "官方 吧唧 正版",
     # IP 定向词（覆盖当期热门国谷与日谷）
     "原神 吧唧 周边",
-    "初音未来 周边",
-    "排球少年 周边",
+    "崩坏 星穹铁道 周边",
+    "绝区零 周边",
     "恋与深空 周边",
     "第五人格 周边",
-    "chiikawa 吉伊卡哇 周边",
-    "名侦探柯南 周边",
+    "光与夜之恋 周边",
+    "明日方舟 周边",
+    "世界之外 周边",
+    "初音未来 周边",
+    "排球少年 周边",
     "蓝色监狱 周边",
     "咒术回战 周边",
-    "明日方舟 周边",
+    "名侦探柯南 周边",
+    "葬送的芙莉莲 周边",
+    "间谍过家家 周边",
+    "我推的孩子 周边",
+    "鬼灭之刃 周边",
+    "chiikawa 吉伊卡哇 周边",
+    "三丽鸥 周边",
+    "宝可梦 周边",
+    "哈利波特 周边",
 ]
 
 PAGES_PER_KEYWORD = 6          # 每个关键词翻多少页（淘宝每页约 44 条）
@@ -211,6 +242,8 @@ EXTRACT_JS = r"""
   const links = Array.from(document.querySelectorAll(
     'a[href*="item.taobao.com"], a[href*="detail.tmall.com"], a[href*="chaoshi.detail"]'
   ));
+  // 店铺名正则：多数卡片会把「XX旗舰店 / 专卖店 / 官方店」写在卡片文本里
+  const SHOP_RE = /([\u4e00-\u9fa5A-Za-z0-9·()（）\.\-]{2,25}?(?:旗舰店|专卖店|专营店|官方店|企业店))/;
   for (const a of links) {
     const href = a.href || '';
     // 向上回溯找到卡片容器（最多 4 层），取卡片整体文本用于价格/付款数解析
@@ -226,7 +259,18 @@ EXTRACT_JS = r"""
     const key = (href || title).slice(0, 120);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ href, title, cardText });
+
+    // 店铺名：优先取店铺链接/节点文本，退化为卡片文本里的「…旗舰店」
+    let shop = '';
+    const shopEl = card.querySelector(
+      '[class*="ShopInfo"] [class*="ShopName"], [class*="shopName"], [class*="ShopName"], a[href*="shop"]'
+    );
+    if (shopEl) shop = (shopEl.innerText || shopEl.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!shop) {
+      const m = cardText.match(SHOP_RE);
+      if (m) shop = m[1];
+    }
+    out.push({ href, title, cardText, shop });
   }
   return out;
 }
@@ -245,7 +289,7 @@ def _is_logged_in(context) -> bool:
     return "unb" in names
 
 
-def _wait_for_login(context, page, timeout: int = 180) -> None:
+def _wait_for_login(context, page, timeout: int = 600) -> None:
     """未登录时轮询等待扫码登录；检测到登录 Cookie 后自动继续，无需回终端回车。"""
     if _is_logged_in(context):
         return
@@ -303,6 +347,7 @@ def _collect_page(page, keyword: str, tmall: bool) -> list[dict]:
                 "商品名称": title[:120],
                 "价格": price,
                 "销量": sales,
+                "店铺": (item.get("shop") or "").strip()[:60],
                 "平台": platform,
                 "链接": href,
                 "关键词": keyword,
@@ -314,12 +359,13 @@ def _collect_page(page, keyword: str, tmall: bool) -> list[dict]:
 
 
 def _classify_records(records: list[dict]) -> list[dict]:
-    """品类 / IP 来源归并，整理成落盘字段；定制印刷类商品在采集端即剔除。"""
+    """品类 / IP 来源 / 店铺类型归并，整理成落盘字段；定制印刷类商品在采集端即剔除。"""
     today = date.today().isoformat()
     cleaned: list[dict] = []
     for r in records:
         if CUSTOM_RE.search(str(r["商品名称"])):
             continue  # 来图定制 / 自印 / DIY 等非正版流通品，价格仅为印刷成本
+        _shop = str(r.get("店铺") or "").strip()
         cleaned.append(
             {
                 "商品名称": r["商品名称"],
@@ -327,6 +373,8 @@ def _classify_records(records: list[dict]) -> list[dict]:
                 "价格": r["价格"],
                 "销量": r["销量"],
                 "IP来源": classify_ip(r["商品名称"]),
+                "店铺": _shop,
+                "店铺类型": classify_shop(_shop),
                 "平台": r["平台"],
                 "采集日期": today,
                 "链接": r["链接"],
@@ -354,11 +402,18 @@ def main() -> None:
     parser.add_argument("--keywords", type=str, default="", help="逗号分隔的自定义关键词")
     parser.add_argument("--no-tmall", action="store_true", help="只采淘宝，不追加天猫结果")
     parser.add_argument("--fresh", action="store_true", help="不与历史 raw 合并，直接覆盖")
+    parser.add_argument("--headless", action="store_true", help="无头模式（复用已登录 profile 时可用，更快）")
+    parser.add_argument(
+        "--flagship-only",
+        action="store_true",
+        help="只保留旗舰店/官方店/专卖店/专营店样本，剔除个人与其他店铺",
+    )
     args = parser.parse_args()
 
     keywords = [k.strip() for k in args.keywords.split(",") if k.strip()] or KEYWORDS
     pages = args.pages
     tmall = CRAWL_TMALL and not args.no_tmall
+    headless = HEADLESS or args.headless
 
     try:
         from playwright.sync_api import sync_playwright
@@ -375,7 +430,7 @@ def main() -> None:
     with sync_playwright() as p:
         context = p.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
-            headless=HEADLESS,
+            headless=headless,
             locale="zh-CN",
             viewport={"width": 1440, "height": 960},
             args=["--disable-blink-features=AutomationControlled"],
@@ -441,6 +496,12 @@ def main() -> None:
             print("历史 raw 读取失败，本次结果直接覆盖写入")
 
     # 价格 / 销量缺失的记录保留在 raw 中，由看板清洗阶段按口径剔除
+    if args.flagship_only and "店铺类型" in df.columns:
+        _keep = {"旗舰店", "官方店", "专卖店", "专营店"}
+        _before = len(df)
+        df = df[df["店铺类型"].isin(_keep)].reset_index(drop=True)
+        print(f"仅保留品牌店铺（旗舰/官方/专卖/专营）：{_before} → {len(df)} 条")
+
     df.to_csv(RAW_FILE, index=False, encoding="utf-8-sig")
 
     print("\n===== 采集完成 =====")
@@ -450,6 +511,11 @@ def main() -> None:
         print(df["品类"].value_counts().to_string())
         print("IP 来源分布：")
         print(df["IP来源"].value_counts().to_string())
+        if "店铺类型" in df.columns:
+            print("店铺类型分布：")
+            print(df["店铺类型"].value_counts().to_string())
+            _fs = df[df["店铺类型"].isin(["旗舰店", "官方店", "专卖店", "专营店"])]
+            print(f"其中品牌店铺（旗舰/官方/专卖/专营）{len(_fs)} 条，占 {len(_fs) / len(df):.1%}")
         print(f"已写入：{RAW_FILE}")
         print("提示：看板运行时会自动清洗该文件并生成 clean_goods.csv；「未知」IP 与「其他」品类可人工复核后补充关键词。")
 
