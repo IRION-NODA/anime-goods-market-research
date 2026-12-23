@@ -49,6 +49,7 @@ CLEAN_FILE = DATA_DIR / "clean_goods.csv"
 DEMO_FILE = DATA_DIR / "clean_goods_demo.csv"
 RAW_FILE = DATA_DIR / "raw_goods.csv"
 BILI_FILE = DATA_DIR / "bili_goods.csv"
+JP_FILE = DATA_DIR / "jp_official_goods.csv"
 
 # 关键字段：任一为空即剔除；数值字段统一转数值
 KEY_COLS = ["品类", "价格", "销量", "IP来源"]
@@ -418,10 +419,26 @@ def load_bili() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+@st.cache_data(show_spinner=False)
+def load_jp() -> pd.DataFrame:
+    """读取日本官方渠道定价（日元 + 折算人民币），仅作价格层级参照。"""
+    if not JP_FILE.exists():
+        return pd.DataFrame()
+    df = _read_csv_safe(JP_FILE)
+    if df.empty:
+        return pd.DataFrame()
+    for col in ("价格_日元", "价格_元"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    keep = [c for c in ("品类", "价格_日元") if c in df.columns]
+    if keep:
+        df = df.dropna(subset=keep)
+    return df.reset_index(drop=True)
+
+
 # ----------------------------------------------------------------------------
 # 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
-# ----------------------------------------------------------------------------
-DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+# ----------------------------------------------------------------------------DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_MODEL = "deepseek-chat"
 
@@ -1559,6 +1576,58 @@ with tab_bili:
             width="stretch",
         )
 
+        st.divider()
+        st.markdown("**日方官方定价参照（Animate／Animate Store／Good Smile 等日本官网）**")
+        jp = load_jp()
+        if jp.empty:
+            st.caption(
+                "未找到 `data/jp_official_goods.csv`。运行 `python scripts/fetch_anime_jp.py` 采集后刷新本页。"
+            )
+        else:
+            j1, j2, j3 = st.columns(3)
+            j1.metric("日本官方在售样本", f"{len(jp):,} 条")
+            j2.metric("日元中位价", f"{jp['价格_日元'].median():,.0f} 円")
+            j3.metric("折人民币中位", f"{jp['价格_元'].median():,.1f} 元")
+
+            jp_med = jp.groupby("品类", as_index=False)["价格_元"].median().rename(columns={"价格_元": "日本官方"})
+            b_med = bili.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "B站会员购"})
+            t_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝第三方"})
+            tri = jp_med.merge(b_med, on="品类", how="outer").merge(t_med, on="品类", how="outer")
+            tri = tri.sort_values("日本官方", ascending=False)
+
+            st.dataframe(tri.round(1), hide_index=True, width="stretch")
+
+            tri_chart = tri.melt(id_vars="品类", var_name="渠道", value_name="中位价").dropna()
+            if not tri_chart.empty:
+                fig = px.bar(
+                    tri_chart,
+                    x="品类",
+                    y="中位价",
+                    color="渠道",
+                    barmode="group",
+                    text="中位价",
+                    title="同品类中位价三渠道对照：日本官方 / B站会员购 / 淘宝第三方",
+                    color_discrete_sequence=["#4E79A7", "#FB7299", COLOR_ACTUAL],
+                )
+                fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
+                fig.update_layout(
+                    yaxis_title="价格（元/件，日元按参考汇率折算）",
+                    xaxis_title="",
+                    legend=dict(orientation="h", y=1.12, title=""),
+                    margin=dict(t=80),
+                )
+                st.plotly_chart(fig, width="stretch")
+
+            st.caption(
+                "口径：日本官方为含税在售定价，按 1 日元 ≈ 0.048 元折算，**未含国际运费、代购费与关税**；"
+                "已剔除整盒 BOX 套装、列表页与无价格条目。"
+            )
+            st.dataframe(
+                jp[["商品名称", "品类", "价格_日元", "价格_元", "站点"]].head(20),
+                hide_index=True,
+                width="stretch",
+            )
+
         st.info(
             "**渠道结论**：B 站会员购以官方定价售卖，吧唧与亚克力类单价集中在数十元区间，"
             "与淘宝第三方店铺的价格层级接近但机制不同；热度集中在少数头部 IP 与官方自有周边。"
@@ -1658,6 +1727,10 @@ with tab5:
              f"{len(bili_for_note)} 条" if not bili_for_note.empty else "未采集",
              "官方自营与授权代理：官方定价 + 人想要",
              "仅作价格与热度参照，不参与结构占比与成交额统计"),
+            ("日本官方渠道（参照）",
+             f"{len(load_jp())} 条" if not load_jp().empty else "未采集",
+             "Animate／Animate Store／Good Smile 等日本官网含税定价（日元折人民币）",
+             "仅作跨境价格层级参照，未含运费与代购费，不参与任何结构统计"),
         ],
         columns=["渠道", "样本量", "口径", "在看板中的用途"],
     )

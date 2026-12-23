@@ -7,6 +7,7 @@ __pycache__/
 data/raw_goods.csv
 data/clean_goods.csv
 data/bili_goods.csv
+data/jp_official_goods.csv
 data/_debug_html/
 # 采集运行日志
 crawl.log
