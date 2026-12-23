@@ -78,6 +78,9 @@ IMPORT_IPS: list[str] = [
 ]
 
 _PRICE_RE = re.compile(r"[￥¥]\s*([0-9]+)(?:\s*\.\s*([0-9]+))?")
+
+# 定制印刷类商品（来图定制 / 自印 / DIY 打印等）非正版流通品，与看板清洗口径保持一致
+CUSTOM_RE = re.compile(r"定制|定做|订做|来图|自印|自制|代打|DIY|diy|打印|素材包|电子版|模板")
 _SALES_RE = re.compile(
     r"([0-9]+(?:\.[0-9]+)?)\s*(万|千|k|K)?\s*\+?\s*(?:人付款|人收货|人想买|付款|收货|已售|销量)"
 )
@@ -312,10 +315,12 @@ def _collect_page(page, keyword: str, tmall: bool) -> list[dict]:
 
 
 def _classify_records(records: list[dict]) -> list[dict]:
-    """品类 / IP 来源归并，整理成落盘字段。"""
+    """品类 / IP 来源归并，整理成落盘字段；定制印刷类商品在采集端即剔除。"""
     today = date.today().isoformat()
     cleaned: list[dict] = []
     for r in records:
+        if CUSTOM_RE.search(str(r["商品名称"])):
+            continue  # 来图定制 / 自印 / DIY 等非正版流通品，价格仅为印刷成本
         cleaned.append(
             {
                 "商品名称": r["商品名称"],

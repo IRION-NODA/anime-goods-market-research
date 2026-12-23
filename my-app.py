@@ -56,6 +56,9 @@ SHOW_COLS = ["商品名称", "品类", "价格", "销量", "IP来源", "平台",
 # 价格下限（元/件）：低于此视为电子文件、单件引流或异常报价，不纳入结构统计
 PRICE_FLOOR = 0.3
 
+# 定制印刷类商品（来图定制、自印、DIY、打印等）非正版流通品，价格与正版不可比，统一剔除
+CUSTOM_PATTERN = "定制|定做|订做|来图|自印|自制|代打|DIY|diy|打印|素材包|电子版|模板"
+
 FIELD_DICT = pd.DataFrame(
     [
         ("商品名称", "文本", "标识与记录核对"),
@@ -331,6 +334,11 @@ def _normalize_goods(df: pd.DataFrame) -> pd.DataFrame:
         df = df.dropna(subset=need)
     if "价格" in df.columns:
         df = df[df["价格"] >= PRICE_FLOOR]
+    # 剔除定制印刷类（来图定制 / 自印 / DIY / 打印等），避免其低价拉低正版价格分布
+    if "商品名称" in df.columns and not df.empty:
+        keep = ~df["商品名称"].astype(str).str.contains(CUSTOM_PATTERN, na=False, regex=True)
+        if keep.sum() > 0:  # 极端情况下若全被判为定制，则保留原数据，保证看板可用
+            df = df[keep]
     if "销量" in df.columns:
         df["销量"] = df["销量"].clip(lower=0).round().astype(int)
     return df.reset_index(drop=True)
@@ -403,6 +411,10 @@ def load_bili() -> pd.DataFrame:
     df["想要人数"] = df["想要人数"].map(_parse_number) if "想要人数" in df.columns else np.nan
     df = df.dropna(subset=["品类", "价格", "IP来源"])
     df = df[df["价格"] >= PRICE_FLOOR]  # 剔除定金链接等 0 元异常价
+    if not df.empty and "商品名称" in df.columns:
+        keep = ~df["商品名称"].astype(str).str.contains(CUSTOM_PATTERN, na=False, regex=True)
+        if keep.sum() > 0:
+            df = df[keep]
     return df.reset_index(drop=True)
 
 
@@ -1655,12 +1667,25 @@ with tab5:
     st.markdown(
         "1. 剔除品类、价格、销量、IP 来源任一关键字段为空的记录；\n"
         f"2. 价格统一为元/件，区间价取首个报价；低于 {PRICE_FLOOR:.1f} 元的电子文件、单件引流或异常报价予以剔除；销量文本支持「万 / 千 / k」单位换算为件；\n"
-        "3. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
-        "4. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
-        "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
-        "6. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量，"
+        "3. 标题含「定制 / 定做 / 来图 / 自印 / 自制 / DIY / 打印 / 素材包 / 模板 / 电子版」的**定制印刷类商品**整体剔除——"
+        "这类是无授权自制、来图打印的非正版流通品，价格仅为印刷成本，会显著拉低正版价格分布；\n"
+        "4. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
+        "5. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
+        "6. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
+        "7. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量，"
         "仅用于「B站官方渠道」页的价格与热度参照，不与主样本合并。"
     )
+
+    _raw_clean = _read_csv_safe(CLEAN_FILE)
+    _n_custom = 0
+    if not _raw_clean.empty and "商品名称" in _raw_clean.columns:
+        _n_custom = int(
+            _raw_clean["商品名称"].astype(str).str.contains(CUSTOM_PATTERN, na=False, regex=True).sum()
+        )
+    if _n_custom:
+        st.caption(
+            f"本次已从主样本剔除定制印刷类商品 {_n_custom} 条，实际参与统计 {len(df_all)} 条。"
+        )
 
     st.markdown("**问价助手口径**")
     st.markdown(
