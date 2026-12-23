@@ -801,7 +801,9 @@ def merge_bili_official(df: pd.DataFrame) -> pd.DataFrame:
     for col in df.columns:
         if col not in add.columns:
             add[col] = np.nan
-    merged = pd.concat([df, add[df.columns]], ignore_index=True)
+    # 主表没有「想要人数」列时也要把它带出来，否则 B 站热度会被丢掉
+    _extra = [c for c in add.columns if c not in df.columns]
+    merged = pd.concat([df, add[df.columns.tolist() + _extra]], ignore_index=True)
     merged["销量"] = pd.to_numeric(merged["销量"], errors="coerce").fillna(0).round().astype(int)
     return merged
 
@@ -2203,83 +2205,173 @@ with tab4:
     )
 
 # ----------------------------------------------------------------------------
-# B站官方渠道（明细页：官方定价 + 想要热度；数据同时已并入主样本作为并列平台）
+# ----------------------------------------------------------------------------
+# 渠道明细（全平台：价格 + 热度；数据已并入主样本，此处按平台并列拆开看）
 # ----------------------------------------------------------------------------
 with tab_bili:
-    st.markdown("#### B 站会员购：官方渠道价格与热度明细")
+    st.markdown("#### 渠道明细：各平台的价格与热度")
     st.caption(
-        "会员购为 B 站官方自营与授权代理渠道，价格为官方定价，页面仅提供「人想要」热度、无成交字段。"
-        "**这些数据已并入主样本**，作为与淘宝/天猫/日本官方并列的平台参与价格分析（销量记 0，"
-        "不计入销量与成交额）；本页保留完整明细供单条核对。"
+        "四个渠道并列：淘宝、天猫为第三方店铺（价格是成交口径，热度只有「付款人数」）；"
+        "B站会员购、日本官方为官方定价（B站公开「想要人数」，日本官方不公开任何热度）。"
+        "四种口径不可相加、不可互换，页面按各自口径分别标注；这些数据同时已并入主样本参与价格分析。"
     )
 
-    bili = load_bili()
-
-    if bili.empty:
-        st.warning(
-            f"未找到可用的 {BILI_FILE.name}。请先运行采集脚本：`python scripts/fetch_bilibili.py`，"
-            "完成后刷新本页。"
-        )
+    if f.empty:
+        st.warning("当前筛选条件下没有商品记录，请放宽侧边栏条件。")
     else:
-        b_price = bili["价格"]
-        b_want = bili["想要人数"].fillna(0)
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("官方渠道样本数", f"{len(bili):,} 条")
-        c2.metric("价格中位数", f"{b_price.median():,.1f} 元")
-        c3.metric("价格 P75", f"{b_price.quantile(0.75):,.1f} 元")
-        c4.metric("累计想要人数", f"{b_want.sum() / 10000:,.1f} 万人")
+        # 统一热度列：淘宝/天猫=付款人数（销量），B站=想要人数，日本官方=不公开
+        ch = f.copy()
+        ch["热度"] = np.nan
+        ch["热度口径"] = "不公开"
+        _m_tb = ch["平台"].isin(["淘宝", "天猫"])
+        if "销量" in ch.columns:
+            ch.loc[_m_tb, "热度"] = pd.to_numeric(ch.loc[_m_tb, "销量"], errors="coerce")
+        ch.loc[_m_tb, "热度口径"] = "付款人数"
+        _m_bi = ch["平台"] == "B站会员购"
+        if "想要人数" in ch.columns:
+            ch.loc[_m_bi, "热度"] = pd.to_numeric(ch.loc[_m_bi, "想要人数"], errors="coerce")
+        ch.loc[_m_bi, "热度口径"] = "想要人数"
+        ch.loc[ch["平台"] == "日本官方", "热度口径"] = "不公开"
 
-        # ---- 跨平台热度对照：把各平台各自能观测到的热度字段摆在同一张表里 ----
-        st.markdown("**跨平台热度对照：各平台能观测到的热度字段**")
-        st.caption(
-            "三个平台的公开热度字段并不相同：淘宝/天猫为「累计付款人数」（采集页销量代理，是已成交口径），"
-            "B站会员购为「多少人想要」（收藏意向，未成交），日本官方商城不公开任何热度数据。"
-            "三者量纲不同、含义不同，**不可相加、不可换算**；下表只按平台各自归一化做结构对照"
-            "（每个平台内热度最高的品类记为 100）。"
+        _present = list(ch["平台"].dropna().unique())
+        _ordered = [p for p in PLATFORM_ORDER if p in _present]
+        _ordered += [p for p in sorted(_present) if p not in _ordered]
+
+        scope = st.radio(
+            "平台范围",
+            ["全部平台"] + _ordered,
+            horizontal=True,
+            key="ch_scope",
         )
-        _heat = []
-        for _p in ["淘宝", "天猫"]:
-            _sub = f[f["平台"] == _p]
-            if _sub.empty or "销量" not in _sub.columns:
-                continue
-            _h = _sub.groupby("品类")["销量"].sum()
-            if _h.sum() > 0:
-                _heat.append((_p, "累计付款人数", "人（已成交）", _h, len(_sub)))
-        if not bili.empty:
-            _h = (
-                bili.assign(_w=pd.to_numeric(bili["想要人数"], errors="coerce"))
-                .groupby("品类")["_w"]
-                .sum()
+        sub = ch if scope == "全部平台" else ch[ch["平台"] == scope]
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("样本数", f"{len(sub):,} 条")
+        c2.metric("价格中位数", f"{sub['价格'].median():,.1f} 元")
+        c3.metric("价格 P75", f"{sub['价格'].quantile(0.75):,.1f} 元")
+        _heat_vals = sub["热度"].dropna()
+        _heat_unit = str(sub["热度口径"].iloc[0]) if len(sub) else "不公开"
+        if scope == "全部平台":
+            c4.metric("覆盖平台", f"{sub['平台'].nunique()} 个")
+        elif _heat_unit == "不公开" or _heat_vals.empty:
+            c4.metric("热度", "不公开")
+        elif _heat_unit == "想要人数":
+            c4.metric("累计想要人数", f"{_heat_vals.sum() / 10000:,.1f} 万人")
+        else:
+            c4.metric("累计付款人数", f"{_heat_vals.sum():,.0f} 人")
+
+        # ---- 价格：各平台分布 + 中位价 ----
+        left, right = st.columns([1.3, 1])
+        with left:
+            fig = px.box(
+                ch,
+                x="平台",
+                y="价格",
+                color="品类",
+                points="outliers",
+                title="各平台价格分布（按品类着色，含全部渠道）",
             )
-            if _h.sum() > 0:
-                _heat.append(("B站会员购", "累计想要人数", "人（未成交）", _h, len(bili)))
+            fig.update_yaxes(type="log", title_text="价格（元/件，对数轴）", dtick=1, tickformat=",.0f")
+            fig.update_xaxes(title_text="", categoryorder="array", categoryarray=_ordered)
+            fig.update_layout(
+                legend=dict(orientation="h", y=-0.18, title=""),
+                margin=dict(t=60, b=70),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        with right:
+            med = (
+                ch.groupby("平台", as_index=False)
+                .agg(样本数=("价格", "size"), 中位价=("价格", "median"))
+                .sort_values("中位价", ascending=True)
+            )
+            fig = px.bar(
+                med,
+                x="中位价",
+                y="平台",
+                orientation="h",
+                text="中位价",
+                title="各平台价格中位数（元/件）",
+                color="中位价",
+                color_continuous_scale=["#F7D3E1", "#EC6A9C", "#8E2457"],
+            )
+            fig.update_traces(texttemplate="%{text:.1f}", textposition="outside")
+            fig.update_layout(
+                xaxis=dict(
+                    title="中位价（元/件）",
+                    range=[0, float(med["中位价"].max()) * 1.30],
+                ),
+                yaxis_title="",
+                coloraxis_showscale=False,
+                margin=dict(t=60, b=10),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        # ---- 平台 × 品类 中位价对照 ----
+        st.markdown("**平台 × 品类 价格中位数对照（元/件）**")
+        piv = ch.pivot_table(index="品类", columns="平台", values="价格", aggfunc="median")
+        piv = piv[[p for p in _ordered if p in piv.columns]]
+        piv = piv.reset_index()
+        _third = ch[ch["平台"].isin(["淘宝", "天猫"])].groupby("品类")["价格"].median()
+        _official = ch[ch["平台"].isin(["B站会员购", "日本官方"])].groupby("品类")["价格"].median()
+        piv["第三方中位价"] = piv["品类"].map(_third)
+        piv["官方中位价"] = piv["品类"].map(_official)
+        piv["官方/第三方"] = (
+            piv["官方中位价"] / piv["第三方中位价"].replace(0, np.nan)
+        ).round(2)
+        _piv_show = (
+            piv.round(1)
+            .sort_values("第三方中位价", ascending=False)
+            .astype(object)
+            .where(lambda d: d.notna(), "—")
+            .astype(str)
+        )
+        st.dataframe(_piv_show, hide_index=True, width="stretch")
+        st.caption(
+            "「官方/第三方」为 B站与日本官方合并后的中位价，除以淘宝+天猫合并中位价；"
+            ">1 表示官方渠道更贵。两者定价机制不同（官方定价 vs 店铺成交价），差值不代表溢价或折价。"
+        )
+
+        # ---- 跨平台热度对照 ----
+        st.markdown("**跨平台热度对照：各平台能观测到的热度字段**")
+        _heat = []
+        for _p in _ordered:
+            _s = ch[ch["平台"] == _p]
+            if _s.empty:
+                continue
+            _unit = str(_s["热度口径"].iloc[0])
+            _hv = _s["热度"].dropna()
+            if _hv.empty:
+                continue
+            _by_cat = _s.dropna(subset=["热度"]).groupby("品类")["热度"].sum()
+            _heat.append((_p, f"累计{_unit}", _unit, _by_cat, len(_s), float(_hv.sum())))
 
         if not _heat:
-            st.caption("当前筛选下没有可用的热度字段。")
+            st.caption("当前筛选下没有可用的热度字段（日本官方渠道不公开热度）。")
         else:
             _tbl = pd.DataFrame(
                 [
                     {
                         "平台": _p,
                         "热度字段": _lab,
-                        "单位/口径": _unit,
+                        "单位/口径": ("人（未成交）" if _u == "想要人数" else "人（已成交）"),
                         "样本商品数": _n,
-                        "累计热度": float(_s.sum()),
+                        "累计热度": int(_tot),
                         "覆盖品类数": int((_s > 0).sum()),
                     }
-                    for _p, _lab, _unit, _s, _n in _heat
+                    for _p, _lab, _u, _s, _n, _tot in _heat
                 ]
             )
             c_h1, c_h2 = st.columns([1.1, 1])
             with c_h1:
-                st.dataframe(
-                    _tbl.assign(累计热度=_tbl["累计热度"].round(0).astype(int)),
-                    hide_index=True,
-                    width="stretch",
+                st.dataframe(_tbl, hide_index=True, width="stretch")
+                st.caption(
+                    "日本官方渠道不公开销量与想要数，故不进入本表；"
+                    "付款人数是已成交口径、想要人数仅反映收藏意向，两者量级不可直接比较。"
                 )
             with c_h2:
                 _idx = []
-                for _p, _lab, _unit, _s, _n in _heat:
+                for _p, _lab, _u, _s, _n, _tot in _heat:
                     _mx = float(_s.max()) or 1.0
                     for _cat, _v in _s.items():
                         _idx.append({"品类": _cat, "平台": _p, "热度指数": round(float(_v) / _mx * 100, 1)})
@@ -2291,142 +2383,40 @@ with tab_bili:
                     color="平台",
                     barmode="group",
                     text="热度指数",
-                    title="分品类热度结构对照（各平台内归一化，最高=100）",
-                    color_discrete_sequence=[COLOR_ACTUAL, "#8FA8C8", "#FB7299"],
+                    title="分品类热度结构对照（平台内归一化，最高=100）",
                 )
                 fig_h.update_traces(texttemplate="%{text:.0f}", textposition="outside")
                 fig_h.update_layout(
                     yaxis_title="平台内热度指数",
                     xaxis_title="",
-                    legend=dict(orientation="h", y=1.15, title=""),
+                    legend=dict(orientation="h", y=1.14, title=""),
                     margin=dict(t=80, b=10),
                 )
                 st.plotly_chart(fig_h, width="stretch")
 
-            # 结构对照结论（动态）
-            try:
-                _third_s = df_all[df_all["平台"].isin(["淘宝", "天猫"])].groupby("品类")["销量"].sum()
-                _bili_s = pd.to_numeric(bili["想要人数"], errors="coerce").groupby(bili["品类"]).sum()
-                _msg = []
-                for _nm, _s in [("淘宝/天猫（付款人数）", _third_s), ("B站（想要人数）", _bili_s)]:
-                    if _s.sum() > 0:
-                        _top = _s.idxmax()
-                        _msg.append(f"{_nm}里热度最高的品类是「{_top}」")
-                if _msg:
-                    st.caption(
-                        "结构对照：" + "；".join(_msg) + "。"
-                        "两个平台的头部品类一致，说明品类热度不是单平台偏好；"
-                        "但付款人数反映成交、想要人数仅反映意向，量级差异不能解读为平台规模差异。"
-                    )
-            except Exception:
-                pass
+        # ---- 明细表 ----
+        st.markdown(f"**商品明细（{scope}，按热度排序，前 50 条）**")
+        _cols = [c for c in ["商品名称", "品类", "价格", "平台", "热度", "热度口径", "IP来源", "IP授权"] if c in sub.columns]
+        _sorted = sub.sort_values("热度", ascending=False, na_position="last")
+        st.dataframe(_sorted[_cols].head(50), hide_index=True, width="stretch")
 
-        left, right = st.columns([1, 1])
-        with left:
-            fig = px.box(
-                bili,
-                x="品类",
-                y="价格",
-                color="品类",
-                points="outliers",
-                title="B站官方渠道各品类价格分布（箱线图）",
+        # ---- 渠道结论 ----
+        _lines = []
+        _med_all = ch.groupby("平台")["价格"].median().sort_values(ascending=False)
+        if len(_med_all) >= 2:
+            _hi, _lo = _med_all.index[0], _med_all.index[-1]
+            _lines.append(
+                f"价格中位数最高的是{_hi}（{_med_all.iloc[0]:.1f} 元），"
+                f"最低的是{_lo}（{_med_all.iloc[-1]:.1f} 元），相差 {_med_all.iloc[0] / max(_med_all.iloc[-1], 0.01):.1f} 倍"
             )
-            fig.update_layout(showlegend=False, yaxis_title="价格（元/件）", xaxis_title="")
-            st.plotly_chart(fig, width="stretch")
+        _tb_n = int((ch["平台"].isin(["淘宝", "天猫"])).sum())
+        _bi_n = int((ch["平台"] == "B站会员购").sum())
+        _jp_n = int((ch["平台"] == "日本官方").sum())
+        _lines.append(f"样本构成为淘宝/天猫 {_tb_n:,} 条、B站会员购 {_bi_n:,} 条、日本官方 {_jp_n:,} 条")
+        if not _heat_vals.empty and scope != "全部平台":
+            _lines.append(f"该渠道累计{_heat_unit} {_heat_vals.sum():,.0f}")
+        st.info("**渠道结论**：" + "；".join(_lines) + "。", icon="📌")
 
-        with right:
-            agg = (
-                bili.groupby("品类", as_index=False)
-                .agg(商品数=("价格", "size"), 中位价=("价格", "median"), 想要人数=("想要人数", "sum"))
-                .sort_values("想要人数", ascending=False)
-            )
-            agg["想要人数"] = agg["想要人数"].fillna(0)
-            fig = px.bar(
-                agg,
-                x="想要人数",
-                y="品类",
-                orientation="h",
-                text="想要人数",
-                title="各品类累计「想要」热度",
-                color_discrete_sequence=["#FB7299"],
-            )
-            fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
-            fig.update_layout(
-                xaxis_title="想要人数（人）",
-                yaxis_title="",
-                yaxis=dict(categoryorder="total ascending"),
-                margin=dict(t=50, b=10),
-            )
-            st.plotly_chart(fig, width="stretch")
-
-        st.markdown("**官方渠道 vs 电商第三方：同品类价格中位数对照**")
-        # 对照的第三方口径只取淘宝/天猫，不能用全样本 f（f 里已并入 B站自身，会自己跟自己比）
-        third = f[f["平台"].isin(["淘宝", "天猫"])]
-        third_med = third.groupby("品类", as_index=False)["价格"].median().rename(
-            columns={"价格": "第三方中位价"}
-        )
-        bili_med = (
-            bili.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "B站中位价"})
-        )
-        compare = third_med.merge(bili_med, on="品类", how="outer")
-        compare = compare.dropna(subset=["品类"])
-        if {"第三方中位价", "B站中位价"}.issubset(compare.columns):
-            compare["价差（B站−第三方）"] = compare["B站中位价"] - compare["第三方中位价"]
-            compare["B站/第三方"] = (
-                compare["B站中位价"] / compare["第三方中位价"].replace(0, np.nan)
-            ).round(2)
-            compare = compare.sort_values("B站中位价", ascending=False)
-            st.dataframe(compare.round(1), hide_index=True, width="stretch")
-
-            both = compare.dropna(subset=["第三方中位价", "B站中位价"])
-            if not both.empty:
-                chart_df = both.melt(
-                    id_vars="品类",
-                    value_vars=["第三方中位价", "B站中位价"],
-                    var_name="渠道",
-                    value_name="中位价",
-                )
-                fig = px.bar(
-                    chart_df,
-                    x="品类",
-                    y="中位价",
-                    color="渠道",
-                    barmode="group",
-                    text="中位价",
-                    title="同品类价格中位数：第三方（淘宝/天猫） vs B站官方",
-                    color_discrete_sequence=["#8FA8C8", "#FB7299"],
-                )
-                fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
-                fig.update_layout(
-                    yaxis_title="价格（元/件）",
-                    xaxis_title="",
-                    legend=dict(orientation="h", y=1.12, title=""),
-                    margin=dict(t=80),
-                )
-                st.plotly_chart(fig, width="stretch")
-                st.caption(
-                    "对照仅作价格层级参照：淘宝为第三方店铺成交口径，B站为官方定价，"
-                    "两者定价机制不同，差值不代表溢价或折价。"
-                )
-        else:
-            st.caption("当前筛选样本缺少可对照的品类，请放宽侧边栏筛选。")
-
-        st.markdown("**官方渠道明细（按想要人数排序，前 50 条）**")
-        show_b = [c for c in ["商品名称", "品类", "价格", "想要人数", "IP来源", "平台"] if c in bili.columns]
-        st.dataframe(
-            bili.sort_values("想要人数", ascending=False)[show_b].head(50),
-            hide_index=True,
-            width="stretch",
-        )
-
-        st.info(
-            "**渠道结论**：B 站会员购以官方定价售卖，吧唧与亚克力类单价集中在数十元区间，"
-            "与淘宝第三方店铺的价格层级接近但机制不同；热度集中在少数头部 IP 与官方自有周边。"
-            "该渠道数据仅作价格与热度参照，不参与主样本结构占比与成交额统计。",
-            icon="📌",
-        )
-
-# ----------------------------------------------------------------------------
 # 问价助手（LLM 工具调用；无 API Key 时降级为纯检索）
 # ----------------------------------------------------------------------------
 with tab_chat:
