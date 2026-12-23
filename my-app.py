@@ -411,6 +411,7 @@ def load_bili() -> pd.DataFrame:
 # ----------------------------------------------------------------------------
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = "deepseek-chat"
+BOCHA_URL = "https://api.bochaai.com/v1/web-search"
 
 # 问句里的无信息词，抽取检索词前先剔除
 _QUERY_NOISE = [
@@ -551,6 +552,40 @@ def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
     return {"keyword": keyword, "matched": int(len(rows)), "platforms": out, "items": items}
 
 
+def web_search(query: str, count: int = 8) -> dict:
+    """联网检索网页摘要（博查 API）。未配置 BOCHA_API_KEY 时返回错误，由模型降级处理。"""
+    key = os.getenv("BOCHA_API_KEY", "").strip()
+    if not key:
+        return {
+            "error": "未配置联网搜索（环境变量 BOCHA_API_KEY 为空），本次无法获取网页信息，"
+                     "请仅依据检索结果或说明数据不足。"
+        }
+    try:
+        resp = requests.post(
+            BOCHA_URL,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={"query": query, "summary": True, "count": int(count), "freshness": "noLimit"},
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            return {"error": f"联网搜索接口返回 {resp.status_code}"}
+        pages = (((resp.json().get("data") or {}).get("webPages") or {}).get("value")) or []
+        results = [
+            {
+                "标题": p.get("name") or p.get("title") or "",
+                "链接": p.get("url") or "",
+                "站点": p.get("siteName") or "",
+                "摘要": (p.get("summary") or p.get("snippet") or "")[:400],
+            }
+            for p in pages[: int(count)]
+        ]
+        if not results:
+            return {"query": query, "results": [], "note": "联网检索未返回结果"}
+        return {"query": query, "results": results}
+    except Exception as exc:
+        return {"error": f"联网搜索失败：{type(exc).__name__}: {exc}"}
+
+
 TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -586,17 +621,42 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "联网检索公开网页，用于本地商品库里查不到、但用户想知道价格行情或商品信息的情况。"
+                           "返回网页标题、链接、站点与摘要。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索词，建议带上「价格」「多少钱」「官方」等限定词"},
+                    "count": {"type": "integer", "description": "返回条数，默认 8，最大 10"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
 
-SYSTEM_PROMPT = """你是「动漫谷子价格助手」，服务于一个高校课程的数据看板。用户会问具体谷子（动漫周边）的价格，你要给出各平台对比。
+SYSTEM_PROMPT = """你是「动漫谷子价格助手」，服务于一个高校课程的数据看板。用户会问具体谷子（动漫周边）的价格，你要给出跨平台对比。本项目采集样本量有限，允许你用网页信息补充，但必须让用户一眼分清数据来源。
 
-严格遵守以下规则：
-1. 必须先调用 search_goods 或 price_compare 工具检索，再回答。禁止凭记忆编造采集数据中的价格。
-2. 涉及采集数据的每个价格，都要标注平台名、样本数、采集日期，例如「淘宝第三方 12 条，中位 26 元，采集 2025-12-20」。
-3. 平台口径必须讲清：淘宝/天猫是第三方店铺成交口径（价格 + 人付款）；B站会员购是官方自营与授权渠道（官方定价 + 人想要，无成交数据）；闲鱼没有单品级采集数据，只能引用官方报告的品类口径。
-4. 若允许你补充采集数据之外的行业常识，必须显式标注「行业常识（非本项目采集数据）」，不得与采集数据混为一谈。
-5. 检索不到就直说「当前样本库里没有该商品」，并给出最接近的检索结果或建议换关键词，不要编造。
-6. 回答用中文，结构清晰：先给结论区间，再分平台列数据，最后一句提示数据为采集快照、非实时报价。控制在 300 字以内。"""
+可用的三类信息来源：
+A. 本项目采集数据（search_goods / price_compare 返回）：淘宝/天猫为第三方成交口径（价格+人付款），B站会员购为官方定价口径（人想要，无成交）。
+B. 公开报告口径：如《2025闲鱼谷子趋势报告》，仅有品类级占比，无单品价格。
+C. 网页检索（web_search 返回）：公开网页信息，附带链接与站点。
+
+调用策略：
+1. 先调 search_goods 或 price_compare 查本地库。
+2. 若本地匹配少于 3 条或完全没有，而用户问的是具体商品行情，再调 web_search 补充。
+3. 回答时按来源分层呈现，每层都标明来源类型：
+   - 采集数据 → 写「本项目采集」，附平台、样本数、采集日期；
+   - 网页信息 → 写「网页来源」，附站点名或链接；
+   - 报告口径 → 写「报告口径」，附报告名。
+4. 严禁把网页价格、报告推断说成本项目采集数据；严禁把三类来源混算成一个价格区间。
+5. 若给出综合判断，要说明依据了哪几类来源、可信度如何。
+6. 三类都没有结果时，直说数据不足，不要编造具体价格。
+7. 中文回答，结构：先给结论区间，再分来源列数据，最后一句提示采集数据为快照、非实时报价。控制在 350 字以内。"""
 
 
 def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
@@ -630,6 +690,11 @@ def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
         if name == "price_compare":
             return json.dumps(
                 price_compare(pool, args.get("keyword", ""), top_n=min(int(args.get("top_n", 40) or 40), 60)),
+                ensure_ascii=False,
+            )
+        if name == "web_search":
+            return json.dumps(
+                web_search(args.get("query", ""), count=min(int(args.get("count", 8) or 8), 10)),
                 ensure_ascii=False,
             )
         return json.dumps({"error": f"未知工具 {name}"}, ensure_ascii=False)
@@ -1506,6 +1571,7 @@ with tab_chat:
 
     with st.expander("模型状态", expanded=False):
         api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        bocha_key = os.getenv("BOCHA_API_KEY", "").strip()
         if api_key:
             st.success("已连接 DeepSeek（deepseek-chat），密钥来自环境变量 DEEPSEEK_API_KEY。")
         else:
@@ -1513,9 +1579,13 @@ with tab_chat:
                 "未检测到环境变量 DEEPSEEK_API_KEY，当前为纯检索模式（关键词搜索 + 平台汇总表）。"
                 "设置该环境变量后重启看板即可启用模型回答。"
             )
-        st.caption(
-            f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。"
-        )
+        if bocha_key:
+            st.success("联网补充已启用：本地库查不到时可检索公开网页（博查 API）。")
+        else:
+            st.warning(
+                "未配置联网补充（环境变量 BOCHA_API_KEY）。本地库查不到的商品，模型只能基于已有样本回答。"
+            )
+        st.caption(f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。")
 
     ex_cols = st.columns(3)
     for _i, _ex in enumerate(["初音未来 雪未来 吧唧", "文豪野犬 吧唧", "手办 价格区间"]):
