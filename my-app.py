@@ -1374,11 +1374,95 @@ with tab1:
             "[研报原文](https://pdf.dfcfw.com/pdf/H3_AP202509041738805031_1.pdf)"
         )
 
-    st.info(
-        "**M1 结论**：谷子经济已进入千亿级规模区间，2024 年同比增长 40.63% 后增速回落，"
-        "2025 年增速约 19.66%，2026 年预测 2265 亿元，行业由爆发式扩张转向中速增长。",
-        icon="📌",
+    st.markdown("#### M1 结论")
+    st.markdown(
+        """
+**① 规模：已进入千亿级平台期，增速换挡而非失速。**
+按艾媒咨询口径，市场规模 2024 年 1,689 亿元、同比增长 40.63%，2025 年 2,021 亿元、增速回落至 19.66%，
+2026 年预测 2,265 亿元；到 2029 年预计 3,089 亿元，2026—2029 年年均复合增速约 10.91%。
+增速从四成降到一成，但绝对增量仍有千亿量级——行业从「爆发式扩张」转入「中速增长」，
+并未出现规模收缩。
+
+**② 口径：三家机构数字不同，趋势指向一致。**
+QuestMobile 给出 2025 年 2,400 亿元（含卡牌、潮玩等泛 IP 周边），艾瑞的 IP 潮玩消费口径为 796 亿元
+（2020—2024 年复合增速 13.8%，2024—2029 年降至 11.3%）。三家绝对值不可直接比较，
+但共同指向「增速下行、仍保持两位数」，说明行业景气度高但边际在放缓。
+
+**③ 用户：真正的瓶颈是转化，不是拉新。**
+QuestMobile 监测显示，泛二次元活跃用户 3.51 亿、核心二次元 0.92 亿、谷子兴趣用户 3,017 万、
+谷子线上消费用户仅 1,236 万——从泛二次元到实际付费的转化率约 3.5%。
+兴趣人群已是亿级存量，增长空间主要来自「兴趣转付费」，而不是继续扩大用户盘子。
+
+**④ 供给：总量扩张与个体洗牌同时发生。**
+企查查数据显示谷子相关企业存量从 2015 年 7.89 万家增至 2025 年 6 月的近 700 万家（约 88 倍），
+但同期 2025 年上半年有 ≥155 家门店闭店或计划闭店，头部连锁门店大幅收缩
+（潮玩星球 148→99 家、暴蒙 59→22 家），同时新开业 1,292 家、约 14% 的新店一年内退出。
+这组反差说明行业处于「总量扩张、结构分化」阶段，而非整体退潮。
+
+**⑤ 对本项目的含义。**
+既然总量已进入中速增长、个体在剧烈洗牌，单看市场规模已不足以解释竞争格局；
+真正有信息量的是**价格层级与品类结构**——谁在什么价位卖什么品类，国谷与日谷如何分工。
+这正是本看板 M2—M4 的分析对象。
+"""
     )
+    st.caption("数据口径：①艾媒咨询 ②QuestMobile 2025.10、艾瑞咨询 2025.12 ③QuestMobile 2025.10 ④企查查、国际商报 2026")
+
+    # ---- 结论下方的 AI 问答：基于同一份采集数据 ----
+    st.markdown("##### 还有想问的？直接问 AI")
+    st.caption(
+        "基于本看板采集的商品库回答具体谷子的价格与品类问题；样本内没有的，允许联网补充，"
+        "并会标明是哪一类来源。"
+    )
+
+    _m1_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if "m1_msgs" not in st.session_state:
+        st.session_state["m1_msgs"] = []
+    if "price_pool" not in st.session_state:
+        st.session_state["price_pool"] = build_price_pool(df_all)
+    _m1_pool = st.session_state["price_pool"]
+
+    _m1_pending = st.session_state.pop("m1_pending", None)
+    if _m1_pending:
+        st.session_state["m1_q"] = _m1_pending
+
+    _qc1, _qc2 = st.columns([4, 1])
+    _m1_q = _qc1.text_input(
+        "提问",
+        placeholder="例如：初音未来雪未来吧唧大概多少钱？／吧唧为什么最便宜？",
+        label_visibility="collapsed",
+        key="m1_q",
+    )
+    _m1_ask = _qc2.button("提问", type="primary", width="stretch", key="m1_ask")
+
+    _m1_hint = st.columns(3)
+    for _i, _ex in enumerate(["初音未来 雪未来 吧唧 多少钱", "手办一般多贵", "国谷和日谷价格差多少"]):
+        if _m1_hint[_i].button(_ex, key=f"m1_ex_{_i}", width="stretch"):
+            st.session_state["m1_pending"] = _ex
+            st.rerun()
+
+    _question = _m1_pending if _m1_pending else (str(_m1_q or "").strip() if _m1_ask else "")
+
+    if _question:
+        st.session_state["m1_msgs"].append({"role": "user", "content": _question})
+        if _m1_key:
+            try:
+                with st.spinner("正在检索商品库并组织回答…"):
+                    _answer = llm_answer(_m1_pool, st.session_state["m1_msgs"][:-1], _question, _m1_key)
+            except Exception as _exc:
+                st.warning(f"模型调用失败：{_exc}")
+                _answer = retrieval_answer(_m1_pool, _question)
+        else:
+            _answer = retrieval_answer(_m1_pool, _question)
+        st.session_state["m1_msgs"].append({"role": "assistant", "content": _answer})
+
+    for _m in st.session_state["m1_msgs"]:
+        with st.chat_message(_m["role"]):
+            st.markdown(_m["content"])
+
+    if st.session_state["m1_msgs"]:
+        if st.button("清空对话", key="m1_clear"):
+            st.session_state["m1_msgs"] = []
+            st.rerun()
 
 # ----------------------------------------------------------------------------
 # M2 品类结构
