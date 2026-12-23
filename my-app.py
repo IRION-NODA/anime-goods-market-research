@@ -315,6 +315,8 @@ NON_ANIME_BRAND_PATTERN = (
 )
 
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
+# 图表展示用的平台顺序（与数据里的「平台」取值一致）
+PLATFORM_ORDER = ["淘宝", "天猫", "B站会员购", "日本官方"]
 COLOR_ACTUAL, COLOR_FORECAST = "#4C78A8", "#A8C5E2"
 
 
@@ -1853,61 +1855,72 @@ with tab3:
 with tab4:
     st.markdown("#### 格局对比：国谷与日谷、国产 IP 与进口 IP")
 
-    pattern = structure_by(f, "IP来源")
-
-    c1, c2 = st.columns([3, 2])
-    with c1:
-        fig = go.Figure()
-        fig.add_bar(
-            x=pattern["IP来源"],
-            y=pattern["销量"],
-            name="销量（件）",
-            offsetgroup="sales",
-            marker_color=COLOR_ACTUAL,
-            text=[f"{v:,.0f}" for v in pattern["销量"]],
-            textposition="outside",
-        )
-        fig.add_bar(
-            x=pattern["IP来源"],
-            y=pattern["成交额"] / 10000,
-            name="成交额（万元，右轴）",
-            offsetgroup="turnover",
-            yaxis="y2",
-            marker_color="#F58518",
-            text=[f"{v:,.1f}" for v in pattern["成交额"] / 10000],
-            textposition="outside",
-        )
-        fig.update_layout(
-            title="国谷 vs 日谷：销量与成交额对比（当前筛选样本）",
-            yaxis=dict(title="销量（件）"),
-            yaxis2=dict(title="成交额（万元）", overlaying="y", side="right", showgrid=False),
-            legend=dict(orientation="h", y=1.12),
-            margin=dict(t=80),
-            xaxis_title="",
-            bargap=0.35,
-            bargroupgap=0.05,
-        )
-        st.plotly_chart(fig, width="stretch")
-
-    with c2:
-        fig = px.pie(
-            pattern,
-            names="IP来源",
-            values="成交额",
-            hole=0.45,
-            title="成交额占比",
-        )
-        fig.update_traces(textinfo="label+percent")
-        st.plotly_chart(fig, width="stretch")
-
-    st.dataframe(
-        pattern[["IP来源", "商品数", "销量", "成交额", "销量占比_%", "成交额占比_%", "均价_元"]].round(2),
-        hide_index=True,
-        width="stretch",
+    st.markdown("#### 格局对比：同一平台内的国谷 vs 日谷")
+    st.caption(
+        "口径：只在**同一个平台内部**比较国谷与日谷。第三方成交价（淘宝/天猫）与官方定价（B站会员购、日本官方）价格体系不同，"
+        "跨平台合并会把渠道差异算进 IP 差异里；分平台比较后，国谷与日谷的差异才只反映 IP 本身。"
     )
 
-    if "未知" in set(pattern["IP来源"]):
-        st.caption("注：「其他IP」为美漫、韩游、海外潮玩等非国非日版权方；「未知」为标题与授权名均未命中名单的样本。两者仅作结构展示，不计入国谷 / 日谷格局对比结论。")
+    IP_COLORS = {"国谷": COLOR_ACTUAL, "日谷": "#F58518"}
+    _order: list[str] = []
+    gg = f[f["IP来源"].isin(["国谷", "日谷"])].copy()
+    if gg.empty:
+        st.caption("当前筛选后没有国谷 / 日谷样本，无法进行格局对比。")
+        plat = pd.DataFrame()
+    else:
+        if "成交额" not in gg.columns:
+            gg["成交额"] = gg["价格"] * gg["销量"]
+        plat = (
+            gg.groupby(["平台", "IP来源"], as_index=False)
+            .agg(商品数=("价格", "size"), 销量=("销量", "sum"), 成交额=("成交额", "sum"))
+        )
+        plat["均价_元"] = (plat["成交额"] / plat["销量"]).replace([np.inf, -np.inf], np.nan)
+        _s = plat.groupby("平台")["销量"].transform("sum")
+        _t = plat.groupby("平台")["成交额"].transform("sum")
+        plat["平台内销量占比_%"] = (plat["销量"] / _s * 100).where(_s > 0, np.nan).round(1)
+        plat["平台内成交额占比_%"] = (plat["成交额"] / _t * 100).where(_t > 0, np.nan).round(1)
+        plat["成交额_万元"] = (plat["成交额"] / 10000).round(2)
+
+        _order = [p for p in PLATFORM_ORDER if p in set(plat["平台"])]
+        _order += [p for p in plat["平台"].unique() if p not in _order]
+        plat["平台"] = pd.Categorical(plat["平台"], categories=_order, ordered=True)
+        plat = plat.sort_values(["平台", "IP来源"]).reset_index(drop=True)
+
+        c1, c2 = st.columns(2)
+        with c1:
+            fig = px.bar(
+                plat, x="平台", y="销量", color="IP来源", barmode="group",
+                text="销量", color_discrete_map=IP_COLORS,
+                title="各平台内 国谷 vs 日谷 销量（件）",
+            )
+            fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
+            fig.update_layout(
+                xaxis=dict(type="category", title=""),
+                yaxis_title="销量（件）", legend_title="", margin=dict(t=60),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        with c2:
+            fig = px.bar(
+                plat, x="平台", y="成交额_万元", color="IP来源", barmode="group",
+                text="成交额_万元", color_discrete_map=IP_COLORS,
+                title="各平台内 国谷 vs 日谷 成交额（万元）",
+            )
+            fig.update_traces(texttemplate="%{text:,.1f}", textposition="outside")
+            fig.update_layout(
+                xaxis=dict(type="category", title=""),
+                yaxis_title="成交额（万元）", legend_title="", margin=dict(t=60),
+            )
+            st.plotly_chart(fig, width="stretch")
+            st.caption("B站会员购与日本官方只有官方定价、无成交字段，其成交额按 0 计，故该图实际只反映淘宝 / 天猫。")
+
+        st.dataframe(
+            plat[["平台", "IP来源", "商品数", "销量", "成交额_万元", "均价_元",
+                  "平台内销量占比_%", "平台内成交额占比_%"]].round(2),
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption("注：「商品数」为该平台内该 IP 来源的商品条数；官方渠道只计商品数与定价，不计销量与成交额。")
 
     # 关联性检验：品类 × IP 来源（可选依赖 scipy）
     st.markdown("**品类与 IP 来源的关联性检验**")
@@ -1935,23 +1948,32 @@ with tab4:
     st.markdown("**供给侧信号：总量扩张、经营分化**")
     st.dataframe(SUPPLY_SIDE, hide_index=True, width="stretch")
 
-    def _turnover(src: str) -> float:
-        row = pattern[pattern["IP来源"] == src]
-        return float(row["成交额"].iloc[0]) if not row.empty else 0.0
+    # 平台内倍数：只看有成交额的平台（淘宝 / 天猫）
+    _lines: list[str] = []
+    if not plat.empty:
+        for _p in _order:
+            _sub = plat[plat["平台"] == _p]
+            _d = _sub[_sub["IP来源"] == "国谷"]
+            _i = _sub[_sub["IP来源"] == "日谷"]
+            if _d.empty or _i.empty:
+                continue
+            if float(_d["成交额"].iloc[0]) > 0 and float(_i["成交额"].iloc[0]) > 0:
+                _r = float(_d["成交额"].iloc[0]) / float(_i["成交额"].iloc[0])
+                _rel = f"国谷 {_r:.1f} 倍于日谷" if _r >= 1 else f"日谷 {1 / _r:.1f} 倍于国谷"
+                _lines.append(
+                    f"样本内{_p}：国谷成交额 {float(_d['成交额_万元'].iloc[0]):,.1f} 万元、"
+                    f"日谷 {float(_i['成交额_万元'].iloc[0]):,.1f} 万元，{_rel}"
+                )
+            else:
+                _lines.append(
+                    f"样本内{_p}：国谷 {int(_d['商品数'].iloc[0])} 件 / 日谷 {int(_i['商品数'].iloc[0])} 件"
+                    "（官方渠道无成交额，仅比较商品数与定价）"
+                )
 
-    dom_t, imp_t = _turnover("国谷"), _turnover("日谷")
-    if dom_t > 0 and imp_t > 0:
-        ratio = dom_t / imp_t
-        cmp_txt = (
-            f"样本内国谷成交额约为日谷的 {ratio:.1f} 倍"
-            if dom_t >= imp_t
-            else f"样本内日谷成交额约为国谷的 {1 / ratio:.1f} 倍"
-        )
-    else:
-        cmp_txt = "样本内国谷或日谷样本不足，暂不比较成交额倍数"
+    _cmp_txt = "；".join(_lines) if _lines else "当前筛选下可比平台样本不足，暂不比较平台内倍数"
     st.info(
-        f"**M4 结论**：{cmp_txt}（「未知」未计入格局对比；报告口径 2025Q1 国谷交易额为日谷 1.2 倍）；"
-        "同期门店端闭店与新开店并存，行业处于「总量扩张、结构分化」阶段，而非整体退潮。",
+        f"**M4 结论（平台内对比）**：{_cmp_txt}。"
+        "同一平台内的差异排除了渠道定价体系的影响；报告口径 2025Q1 闲鱼国谷交易额为日谷 1.2 倍，可作为外部参照。",
         icon="📌",
     )
 
