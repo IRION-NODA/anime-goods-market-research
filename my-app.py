@@ -955,9 +955,18 @@ if df_all.empty:
 
 # 品类口径：只看吧唧 / 纸制品 / 亚克力 / 毛绒 / 手办 五类实物周边（卡牌已在加载时排除）
 _removed_by_cat = df_all["品类"].astype(str).isin(CATEGORY_EXCLUDE).sum()
+_excluded_bili = 0
+if BILI_FILE.exists():
+    _raw_b = _read_csv_safe(BILI_FILE)
+    if not _raw_b.empty and "品类" in _raw_b.columns:
+        _excluded_bili = int(_raw_b["品类"].astype(str).isin(CATEGORY_EXCLUDE).sum())
 if _removed_by_cat:
     df_all = df_all.loc[~df_all["品类"].astype(str).isin(CATEGORY_EXCLUDE)].reset_index(drop=True)
-    data_source_note = f"{data_source_note}｜已排除卡牌类 {_removed_by_cat} 条（不在研究范围）"
+_total_cat_removed = int(_removed_by_cat) + int(_excluded_bili)
+data_source_note = (
+    f"{data_source_note}｜已整体排除卡牌类 {_total_cat_removed} 条"
+    f"（淘宝/日本官方 {int(_removed_by_cat)} 条 + B站 {int(_excluded_bili)} 条），卡牌不属研究范围"
+)
 
 # ----------------------------------------------------------------------------
 # 3. M5 自助筛选（侧边栏）
@@ -1112,6 +1121,7 @@ with tab1:
         )
         fig.update_layout(
             title="中国谷子经济市场规模与增速（口径：艾媒咨询）",
+            xaxis=dict(type="category"),
             yaxis=dict(title="市场规模（亿元）"),
             yaxis2=dict(title="增速（%）", overlaying="y", side="right", showgrid=False),
             legend=dict(orientation="h", y=1.12),
@@ -1205,7 +1215,7 @@ with tab1:
                 "万人": [35100.0, 9200.0, 3017.4, 1235.8],
             }
         )
-        _qm_size = pd.DataFrame({"年份": ["2025（预计）", "2027（预计）"], "规模": [2400, 3000]})
+        _qm_size = pd.DataFrame({"年份": ["2025E", "2027E"], "规模": [2400, 3000]})
         _c1, _c2 = st.columns([3, 2])
         with _c1:
             _f = go.Figure(
@@ -1237,6 +1247,7 @@ with tab1:
             _f.update_layout(
                 title="谷子经济规模（亿元）",
                 height=340,
+                xaxis=dict(type="category"),
                 yaxis=dict(title="亿元", range=[0, 3600]),
                 margin=dict(t=55, b=10),
                 showlegend=False,
@@ -1254,7 +1265,7 @@ with tab1:
         st.markdown("**统计范围**：IP 潮玩消费市场（比谷子更宽的 IP 衍生消费，含盲盒、手办、毛绒等）")
         _ires_chart = pd.DataFrame(
             {
-                "年份": ["2025", "2027（预测）", "2029（预测）"],
+                "年份": ["2025", "2027E", "2029E"],
                 "规模": [796, 1000, 1300],
                 "类型": ["实际", "预测", "预测"],
             }
@@ -1275,6 +1286,7 @@ with tab1:
         _f.update_layout(
             title="中国 IP 潮玩消费市场规模（亿元）",
             height=340,
+            xaxis=dict(type="category"),
             yaxis=dict(title="亿元", range=[0, 1550]),
             legend=dict(orientation="h", y=1.14),
             margin=dict(t=60, b=10),
@@ -1316,6 +1328,7 @@ with tab1:
             _f.update_layout(
                 title="谷子经济规模（亿元）",
                 height=340,
+                xaxis=dict(type="category"),
                 yaxis=dict(title="亿元", range=[0, 3700]),
                 legend=dict(orientation="h", y=1.14),
                 margin=dict(t=60, b=10),
@@ -1336,6 +1349,7 @@ with tab1:
             _f.update_layout(
                 title="谷子相关企业存量（万家）",
                 height=340,
+                xaxis=dict(type="category"),
                 yaxis=dict(title="万家", type="log"),
                 margin=dict(t=60, b=10),
                 showlegend=False,
