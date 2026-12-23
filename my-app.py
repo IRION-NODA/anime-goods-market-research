@@ -1199,53 +1199,209 @@ with tab1:
 
     with _t_ai:
         st.markdown("**统计范围**：中国谷子经济（狭义动漫周边，吧唧、纸制品、亚克力、毛绒、手办等）")
-        st.dataframe(
-            GUZI_MARKET[["年份", "规模_亿元", "类型", "增速_%", "增速口径"]].rename(
-                columns={"规模_亿元": "规模（亿元）", "增速_%": "增速（%）"}
-            ),
-            hide_index=True,
-            width="stretch",
+        _f = go.Figure()
+        _f.add_trace(
+            go.Bar(
+                x=GUZI_MARKET["年份"],
+                y=GUZI_MARKET["规模_亿元"],
+                name="规模（亿元）",
+                marker_color="#4C78A8",
+                text=[f"{v:,}" for v in GUZI_MARKET["规模_亿元"]],
+                textposition="outside",
+            )
         )
-        st.caption("来源：艾媒咨询《2024—2025 中国谷子经济行业研究报告》系列；2026E 起为预测值。")
+        _f.add_trace(
+            go.Scatter(
+                x=GUZI_MARKET["年份"],
+                y=GUZI_MARKET["增速_%"],
+                name="增速（%，右轴）",
+                mode="lines+markers+text",
+                yaxis="y2",
+                line=dict(color="#E45756", width=2),
+                text=[f"{v:.1f}%" for v in GUZI_MARKET["增速_%"]],
+                textposition="top center",
+            )
+        )
+        _f.update_layout(
+            height=340,
+            yaxis=dict(title="规模（亿元）"),
+            yaxis2=dict(title="增速（%）", overlaying="y", side="right", showgrid=False),
+            legend=dict(orientation="h", y=1.16),
+            margin=dict(t=55, b=10),
+            bargap=0.45,
+        )
+        st.plotly_chart(_f, width="stretch")
+        with st.expander("查看原始数据表"):
+            st.dataframe(
+                GUZI_MARKET[["年份", "规模_亿元", "类型", "增速_%", "增速口径"]].rename(
+                    columns={"规模_亿元": "规模（亿元）", "增速_%": "增速（%）"}
+                ),
+                hide_index=True,
+                width="stretch",
+            )
+        st.caption("来源：艾媒咨询《2024—2025 中国谷子经济行业研究报告》系列；2026E 起为预测值，2029E 为年均复合增速。")
 
     with _t_qm:
-        st.markdown("**统计范围**：谷子经济（含卡牌、潮玩等泛 IP 周边），并给出用户规模漏斗")
-        st.dataframe(_qa_data, hide_index=True, width="stretch")
+        st.markdown("**统计范围**：谷子经济（含卡牌、潮玩等泛 IP 周边），并披露用户规模漏斗")
+        _qm_users = pd.DataFrame(
+            {
+                "层级": ["泛二次元活跃用户", "核心二次元活跃用户", "谷子兴趣用户", "谷子线上消费用户"],
+                "万人": [35100.0, 9200.0, 3017.4, 1235.8],
+            }
+        )
+        _qm_size = pd.DataFrame({"年份": ["2025（预计）", "2027（预计）"], "规模": [2400, 3000]})
+        _c1, _c2 = st.columns([3, 2])
+        with _c1:
+            _f = go.Figure(
+                go.Funnel(
+                    y=_qm_users["层级"],
+                    x=_qm_users["万人"],
+                    texttemplate="%{value:,.0f} 万人",
+                    textinfo="text+percent initial",
+                    marker=dict(color=["#C6DBEF", "#9ECAE1", "#6BAED6", "#2171B5"]),
+                    connector=dict(line=dict(color="#9ECAE1", width=1)),
+                )
+            )
+            _f.update_layout(
+                title="用户规模漏斗（2025 年 8 月）",
+                height=340,
+                margin=dict(t=55, b=10, l=10, r=10),
+            )
+            st.plotly_chart(_f, width="stretch")
+        with _c2:
+            _f = go.Figure(
+                go.Bar(
+                    x=_qm_size["年份"],
+                    y=_qm_size["规模"],
+                    text=[f"{v:,} 亿" for v in _qm_size["规模"]],
+                    textposition="outside",
+                    marker_color="#F58518",
+                )
+            )
+            _f.update_layout(
+                title="谷子经济规模（亿元）",
+                height=340,
+                yaxis=dict(title="亿元", range=[0, 3600]),
+                margin=dict(t=55, b=10),
+                showlegend=False,
+            )
+            st.plotly_chart(_f, width="stretch")
         st.caption(
-            "来源：QuestMobile《2025 年谷子经济行业报告》（2025.10）。用户数据为 2025 年 8 月监测值。"
+            "漏斗百分比为相对「泛二次元活跃用户」的转化比例。"
         )
-        st.markdown(
-            "[报告摘要原文](https://www.itopmarketing.com/info21158)"
-        )
+        with st.expander("查看原始数据与用户画像"):
+            st.dataframe(_qa_data, hide_index=True, width="stretch")
+        st.caption("来源：QuestMobile《2025 年谷子经济行业报告》（2025.10），用户数据为 2025 年 8 月监测值。")
+        st.markdown("[报告摘要原文](https://www.itopmarketing.com/info21158)")
 
     with _t_ires:
         st.markdown("**统计范围**：IP 潮玩消费市场（比谷子更宽的 IP 衍生消费，含盲盒、手办、毛绒等）")
-        st.dataframe(_ires_data, hide_index=True, width="stretch")
+        _ires_chart = pd.DataFrame(
+            {
+                "年份": ["2025", "2027（预测）", "2029（预测）"],
+                "规模": [796, 1000, 1300],
+                "类型": ["实际", "预测", "预测"],
+            }
+        )
+        _f = go.Figure()
+        for _t, _color in (("实际", "#54A24B"), ("预测", "#B5CFA8")):
+            _part = _ires_chart[_ires_chart["类型"] == _t]
+            _f.add_trace(
+                go.Bar(
+                    x=_part["年份"],
+                    y=_part["规模"],
+                    name=_t,
+                    marker_color=_color,
+                    text=[f"{v:,} 亿" for v in _part["规模"]],
+                    textposition="outside",
+                )
+            )
+        _f.update_layout(
+            title="中国 IP 潮玩消费市场规模（亿元）",
+            height=340,
+            yaxis=dict(title="亿元", range=[0, 1550]),
+            legend=dict(orientation="h", y=1.14),
+            margin=dict(t=60, b=10),
+            bargap=0.5,
+        )
+        st.plotly_chart(_f, width="stretch")
+        _mc1, _mc2 = st.columns(2)
+        _mc1.metric("2020—2024 复合增速", "13.8%")
+        _mc2.metric("2024—2029 复合增速（预测）", "11.3%")
+        with st.expander("查看原始数据表"):
+            st.dataframe(_ires_data, hide_index=True, width="stretch")
         st.caption("来源：艾瑞咨询《2025 年 IP 潮玩经济研究报告》（2025.12）。")
         st.markdown("[数据报道](http://www.jwview.com/jingwei/html/m/12-11/648397.shtml)")
 
     with _t_cn:
         st.markdown("**统计范围**：中国谷子经济整体规模（与艾媒口径接近，数值可互为校验）")
-        st.dataframe(_cn_data, hide_index=True, width="stretch")
-        st.markdown("**供给侧参照（企查查）**")
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    ("2015 年谷子相关企业存量", "7.89 万家"),
-                    ("2025 年 6 月底相关企业存量", "接近 700 万家"),
-                ],
-                columns=["指标", "数值"],
-            ),
-            hide_index=True,
-            width="stretch",
-        )
+        _c1, _c2 = st.columns([3, 2])
+        with _c1:
+            _cn_chart = pd.DataFrame(
+                {"年份": ["2020", "2024", "2029E"], "规模": [580, 1689, 3089], "类型": ["实际", "实际", "预测"]}
+            )
+            _f = go.Figure()
+            for _t, _color in (("实际", "#4C78A8"), ("预测", "#A8C4DC")):
+                _part = _cn_chart[_cn_chart["类型"] == _t]
+                _f.add_trace(
+                    go.Bar(
+                        x=_part["年份"],
+                        y=_part["规模"],
+                        name=_t,
+                        marker_color=_color,
+                        text=[f"{v:,}" for v in _part["规模"]],
+                        textposition="outside",
+                    )
+                )
+            _f.update_layout(
+                title="谷子经济规模（亿元）",
+                height=340,
+                yaxis=dict(title="亿元", range=[0, 3700]),
+                legend=dict(orientation="h", y=1.14),
+                margin=dict(t=60, b=10),
+                bargap=0.5,
+            )
+            st.plotly_chart(_f, width="stretch")
+        with _c2:
+            _ent = pd.DataFrame({"年份": ["2015", "2025.6"], "企业数": [7.89, 700.0]})
+            _f = go.Figure(
+                go.Bar(
+                    x=_ent["年份"],
+                    y=_ent["企业数"],
+                    text=["7.89 万家", "近 700 万家"],
+                    textposition="outside",
+                    marker_color="#F2C14E",
+                )
+            )
+            _f.update_layout(
+                title="谷子相关企业存量（万家）",
+                height=340,
+                yaxis=dict(title="万家", type="log"),
+                margin=dict(t=60, b=10),
+                showlegend=False,
+            )
+            st.plotly_chart(_f, width="stretch")
+        st.caption("企业存量纵轴为对数刻度：十年增长约 88 倍。")
+        with st.expander("查看原始数据表"):
+            st.dataframe(_cn_data, hide_index=True, width="stretch")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        ("2015 年谷子相关企业存量", "7.89 万家"),
+                        ("2025 年 6 月底相关企业存量", "接近 700 万家"),
+                    ],
+                    columns=["指标", "数值"],
+                ),
+                hide_index=True,
+                width="stretch",
+            )
         st.caption("来源：中研普华产业研究院、企查查数据（转引自 2025 年 9 月券商研报）。")
         st.markdown(
             "[研报原文](https://pdf.dfcfw.com/pdf/H3_AP202509041738805031_1.pdf)"
         )
 
     st.warning(
-        "**引用提示**：这四张表不可混算。写报告时若并列引用，须写明「按某某机构口径」；"
+        "**引用提示**：这四组图表不可混算。写报告时若并列引用，须写明「按某某机构口径」；"
         "跨机构比较只能比趋势方向，不能比绝对值大小。",
         icon="⚠️",
     )
