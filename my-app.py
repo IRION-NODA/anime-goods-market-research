@@ -620,7 +620,14 @@ def search_goods(
     else:
         df = df.sort_values("热度", ascending=False)
 
-    return df.head(int(top_n)).reset_index(drop=True)
+    # 分平台各取前 N：否则热度为 NaN 的官方渠道会被高热度平台整体挤出结果
+    if "平台" in df.columns and df["平台"].nunique() > 1:
+        df = (
+            df.groupby("平台", group_keys=False, dropna=False)
+            .head(int(top_n))
+            .reset_index(drop=True)
+        )
+    return df.head(int(top_n) * 4).reset_index(drop=True)
 
 
 def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
@@ -756,15 +763,19 @@ C. 网页检索（web_search 返回）：公开网页信息，附带链接与站
 
 调用策略：
 1. 先调 search_goods 或 price_compare 查本地库。
-2. 若本地匹配少于 3 条或完全没有，而用户问的是具体商品行情，再调 web_search 补充。
-3. 回答时按来源分层呈现，每层都标明来源类型：
+2. **用户在问某个平台的价格时（提到「日本官方」「淘宝」「天猫」「B站」），必须给 search_goods 传 platform 参数**，
+   不要把「日本官方」的问题用 B 站或淘宝的数据来回答。
+3. 若本地匹配少于 3 条或完全没有，而用户问的是具体商品行情，再调 web_search 补充。
+4. 回答时按来源分层呈现，每层都标明来源类型：
    - 采集数据 → 写「本项目采集」，附平台、样本数、采集日期；
    - 网页信息 → 写「网页来源」，附站点名或链接；
    - 报告口径 → 写「报告口径」，附报告名。
-4. 严禁把网页价格、报告推断说成本项目采集数据；严禁把三类来源混算成一个价格区间。
-5. 若给出综合判断，要说明依据了哪几类来源、可信度如何。
-6. 三类都没有结果时，直说数据不足，不要编造具体价格。
-7. 中文回答，结构：先给结论区间，再分来源列数据，最后一句提示采集数据为快照、非实时报价。控制在 350 字以内。"""
+5. 严禁把网页价格、报告推断说成本项目采集数据；严禁把三类来源混算成一个价格区间。
+6. 若用户问的是结构性/经济性问题（为什么贵、哪个品类更赚钱、国谷与日谷差异、供需与门店变化），
+   不要只报单个商品价格，而是：先给判断，再用采集数据的中位数或占比支撑，必要时引用报告口径的总量数据。
+7. 若给出综合判断，要说明依据了哪几类来源、可信度如何。
+8. 三类都没有结果时，直说数据不足，不要编造具体价格。
+9. 中文回答，用平实的书面语，不用「多半」「大概也许」这类含糊措辞；结构：先给结论，再分来源列数据，最后一句提示采集数据为快照、非实时报价。控制在 350 字以内。"""
 
 
 def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
@@ -1435,7 +1446,13 @@ QuestMobile 监测显示，泛二次元活跃用户 3.51 亿、核心二次元 0
     _m1_ask = _qc2.button("提问", type="primary", width="stretch", key="m1_ask")
 
     _m1_hint = st.columns(3)
-    for _i, _ex in enumerate(["初音未来 雪未来 吧唧 多少钱", "手办一般多贵", "国谷和日谷价格差多少"]):
+    for _i, _ex in enumerate(
+        [
+            "国谷为什么能在国内反超日谷",
+            "哪个品类最赚钱，成交额占比最高",
+            "门店大批关门，市场规模为什么还在涨",
+        ]
+    ):
         if _m1_hint[_i].button(_ex, key=f"m1_ex_{_i}", width="stretch"):
             st.session_state["m1_pending"] = _ex
             st.rerun()
