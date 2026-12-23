@@ -44,6 +44,165 @@ st.set_page_config(
 )
 
 APP_DIR = Path(__file__).resolve().parent
+
+# ----------------------------------------------------------------------------
+# 0.1 视觉主题（CSS 注入）
+#     浅色渐变底 + 卡片化图表 + 胶囊页签 + 渐变标题栏，避免纯白页面的单薄感。
+#     只改观感，不改任何数据与口径。
+# ----------------------------------------------------------------------------
+st.markdown(
+    """
+    <style>
+    :root{
+      --ink:#1B2138;
+      --ink-soft:#5A6480;
+      --brand:#5B7CFA;
+      --brand2:#FB7299;
+      --line:rgba(91,124,250,.12);
+      --shadow:0 6px 24px rgba(66,86,160,.08);
+    }
+
+    /* 背景：三个柔光斑 + 竖向渐变，固定不随滚动 */
+    [data-testid="stAppViewContainer"]{
+      background:
+        radial-gradient(1100px 560px at 6% -6%, rgba(91,124,250,.16), transparent 62%),
+        radial-gradient(950px 520px at 96% 0%, rgba(251,114,153,.14), transparent 58%),
+        radial-gradient(900px 600px at 50% 108%, rgba(124,107,245,.10), transparent 62%),
+        linear-gradient(180deg,#F7F9FF 0%,#F2F6FE 46%,#FDF8FB 100%);
+      background-attachment:fixed;
+    }
+    [data-testid="stHeader"]{
+      background:rgba(255,255,255,.55);
+      backdrop-filter:blur(10px);
+    }
+    .block-container{padding-top:2.2rem; padding-bottom:3rem; max-width:1500px;}
+
+    /* 标题层级 */
+    h1,h2,h3,h4,h5{color:var(--ink); letter-spacing:-.01em;}
+    h4{font-size:1.06rem; position:relative; padding-left:13px; margin-top:.4rem;}
+    h4::before{
+      content:""; position:absolute; left:0; top:50%; transform:translateY(-50%);
+      width:4px; height:17px; border-radius:2px;
+      background:linear-gradient(180deg,#5B7CFA,#FB7299);
+    }
+    [data-testid="stCaptionContainer"] p{color:#7C86A0; font-size:.80rem;}
+
+    /* 顶部英雄区 */
+    .hero{
+      position:relative; border-radius:22px; padding:26px 30px; margin:2px 0 18px;
+      background:linear-gradient(118deg,#2B3A8F 0%,#4E6BE0 42%,#7C6BF5 68%,#FB7299 100%);
+      box-shadow:0 16px 40px rgba(59,79,160,.24);
+      color:#fff; overflow:hidden;
+    }
+    .hero::after{
+      content:""; position:absolute; right:-70px; top:-80px; width:290px; height:290px; border-radius:50%;
+      background:radial-gradient(circle,rgba(255,255,255,.38),transparent 66%);
+    }
+    .hero::before{
+      content:""; position:absolute; right:70px; bottom:-90px; width:220px; height:220px; border-radius:50%;
+      background:radial-gradient(circle,rgba(255,255,255,.18),transparent 68%);
+    }
+    .hero-kicker{font-size:11.5px; letter-spacing:.2em; text-transform:uppercase; opacity:.8;}
+    .hero h1{margin:9px 0 7px; font-size:33px; font-weight:800; color:#fff; line-height:1.25;}
+    .hero p{margin:0; font-size:14.5px; opacity:.93; max-width:900px;}
+    .hero-tags{margin-top:15px; display:flex; gap:8px; flex-wrap:wrap; position:relative; z-index:2;}
+    .hero-tags span{
+      background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.30);
+      padding:4px 13px; border-radius:999px; font-size:12.5px; backdrop-filter:blur(4px);
+    }
+
+    /* KPI 卡片 */
+    [data-testid="stMetric"]{
+      position:relative; overflow:hidden;
+      background:linear-gradient(165deg,#FFFFFF 0%,#FAFBFF 100%);
+      border:1px solid var(--line); border-radius:16px;
+      padding:16px 18px 14px; box-shadow:var(--shadow);
+    }
+    [data-testid="stMetric"]::before{
+      content:""; position:absolute; left:0; top:0; width:100%; height:3px;
+      background:linear-gradient(90deg,#5B7CFA,#7C6BF5 55%,#FB7299);
+    }
+    [data-testid="stMetricLabel"] p{color:var(--ink-soft); font-size:.82rem; font-weight:600;}
+    [data-testid="stMetricValue"]{
+      font-weight:800; font-size:1.44rem; line-height:1.3;
+      background:linear-gradient(90deg,#2B3A8F,#5B7CFA 60%,#FB7299);
+      -webkit-background-clip:text; -webkit-text-fill-color:transparent;
+    }
+
+    /* 胶囊页签（Streamlit 1.66 的页签是 div[data-testid="stTab"]，不是 baseweb button） */
+    [data-testid="stTabs"] [role="tablist"]{
+      gap:6px; flex-wrap:wrap;
+      background:rgba(255,255,255,.82); padding:6px; border-radius:14px;
+      border:1px solid var(--line); border-bottom:1px solid var(--line) !important;
+      box-shadow:0 3px 16px rgba(66,86,160,.06);
+    }
+    [data-testid="stTab"]{
+      height:38px; border-radius:10px; padding:0 15px !important;
+      color:var(--ink-soft) !important; font-weight:600;
+      display:flex; align-items:center; border-bottom:none !important;
+      transition:all .16s ease;
+    }
+    [data-testid="stTab"]::after{display:none !important;}
+    [data-testid="stTab"] p{font-weight:600; font-size:.92rem;}
+    [data-testid="stTab"]:hover{background:rgba(91,124,250,.08);}
+    [data-testid="stTab"][aria-selected="true"]{
+      background:linear-gradient(135deg,#4E6BE0,#7C6BF5 55%,#FB7299);
+      box-shadow:0 4px 14px rgba(91,124,250,.32);
+    }
+    [data-testid="stTab"][aria-selected="true"] p,
+    [data-testid="stTab"][aria-selected="true"] span,
+    [data-testid="stTab"][aria-selected="true"] div{color:#fff !important;}
+
+    /* 图表卡片 */
+    [data-testid="stPlotlyChart"]{
+      background:#fff; border-radius:16px; padding:10px 10px 4px;
+      border:1px solid var(--line); box-shadow:var(--shadow);
+    }
+
+    /* 表格卡片 */
+    [data-testid="stDataFrame"]{
+      background:#fff; border-radius:14px; padding:6px;
+      border:1px solid var(--line); box-shadow:var(--shadow);
+    }
+
+    /* 提示框 */
+    [data-testid="stAlert"]{
+      border-radius:14px; border:none; padding:14px 18px;
+      box-shadow:0 3px 16px rgba(66,86,160,.07);
+    }
+
+    /* 折叠面板 */
+    [data-testid="stExpander"]{
+      border:1px solid var(--line) !important; border-radius:14px !important;
+      background:#fff; box-shadow:0 3px 16px rgba(66,86,160,.05); overflow:hidden;
+    }
+
+    /* 侧边栏 */
+    [data-testid="stSidebar"]{
+      background:linear-gradient(180deg,#FFFFFF 0%,#F5F8FF 58%,#FDF7FB 100%);
+      border-right:1px solid var(--line);
+    }
+    [data-testid="stSidebar"] h2{font-size:1.05rem;}
+
+    /* 按钮 */
+    .stButton > button, .stDownloadButton > button{
+      border-radius:10px; border:1px solid var(--line); font-weight:600;
+      transition:all .16s ease;
+    }
+    .stButton > button:hover{
+      border-color:rgba(91,124,250,.45); box-shadow:0 4px 14px rgba(91,124,250,.18);
+      transform:translateY(-1px);
+    }
+
+    /* 滚动条 */
+    ::-webkit-scrollbar{width:9px; height:9px;}
+    ::-webkit-scrollbar-thumb{background:rgba(91,124,250,.28); border-radius:8px;}
+    ::-webkit-scrollbar-thumb:hover{background:rgba(91,124,250,.45);}
+    ::-webkit-scrollbar-track{background:transparent;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 DATA_DIR = APP_DIR / "data"
 CLEAN_FILE = DATA_DIR / "clean_goods.csv"
 DEMO_FILE = DATA_DIR / "clean_goods_demo.csv"
@@ -1152,10 +1311,24 @@ f = df_all.loc[mask].copy()
 # ----------------------------------------------------------------------------
 # 4. 页面标题与 KPI
 # ----------------------------------------------------------------------------
-st.title("🎴 动漫谷子经济：市场大盘与品类结构看板")
-st.caption(
-    "数据分析与可视化 · 个人项目　|　金尚美 42513102　|　"
-    "题目：动漫谷子经济行业调研——基于公开报告与电商数据的市场大盘与品类结构分析"
+st.markdown(
+    f"""
+    <div class="hero">
+      <div class="hero-kicker">Data Visualization · 个人项目</div>
+      <h1>动漫谷子经济：市场大盘与品类结构</h1>
+      <p>基于公开行业报告与多平台真实电商数据的交互式分析</p>
+      <div class="hero-tags">
+        <span>金尚美 · 42513102</span>
+        <span>样本 {len(df_all):,} 条</span>
+        <span>平台 {int(df_all['平台'].nunique()) if '平台' in df_all.columns else 0} 个</span>
+        <span>2024—2029E 市场规模</span>
+      </div>
+    </div>
+    <p style="margin:-6px 0 14px; font-size:12.5px; color:#77809A;">
+      题目：动漫谷子经济行业调研——基于公开报告与电商数据的市场大盘与品类结构分析
+    </p>
+    """,
+    unsafe_allow_html=True,
 )
 
 if f.empty:
