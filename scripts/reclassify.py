@@ -51,6 +51,11 @@ def classify(title: str, rules: dict) -> tuple[str, str]:
             if kw.lower() in t:
                 ip = "日谷"
                 break
+        else:
+            for kw in rules.get("OVERSEAS_IPS", []):
+                if kw.lower() in t:
+                    ip = "其他IP"
+                    break
     return cat, ip
 
 
@@ -71,12 +76,20 @@ def main() -> None:
 
         names = df["商品名称"].astype(str)
         custom_mask = names.str.contains(pat, regex=True, na=False)
-        df = df.loc[~custom_mask].copy()
+        non_goods_mask = names.str.contains(rules["NON_GOODS_PATTERN"], regex=True, na=False)
+        drop_mask = custom_mask | non_goods_mask
+        df = df.loc[~drop_mask].copy()
         dropped = int(custom_mask.sum())
+        dropped_non_goods = int((non_goods_mask & ~custom_mask).sum())
 
         old_ip = df["IP来源"].astype(str) if "IP来源" in df.columns else pd.Series(["未知"] * len(df))
         old_cat = df["品类"].astype(str) if "品类" in df.columns else pd.Series([""] * len(df))
-        new = [classify(n, rules) for n in df["商品名称"]]
+        # IP 判定要合并标题 + 平台登记的 IP 授权名 + 品牌，与 my-app.load_bili 保持一致
+        text = df["商品名称"].astype(str)
+        auth_cols = [c for c in ("IP授权", "品牌") if c in df.columns]
+        if auth_cols:
+            text = text + " " + df[auth_cols].fillna("").astype(str).agg(" ".join, axis=1)
+        new = [classify(n, rules) for n in text]
         df["品类"] = [c for c, _ in new]
         df["IP来源"] = [i for _, i in new]
 
@@ -86,7 +99,7 @@ def main() -> None:
 
         print(
             f"{path.name}: {before} → {len(df)} 条"
-            f"（剔除定制类 {dropped}）｜ 未知 IP {unk_before} → {unk_after}"
+            f"（剔除定制类 {dropped}、非谷子杂货 {dropped_non_goods}）｜ 未知 IP {unk_before} → {unk_after}"
             f"｜品类改判 {cat_changed}"
         )
         if not dry:
