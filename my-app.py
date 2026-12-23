@@ -45,6 +45,7 @@ DATA_DIR = APP_DIR / "data"
 CLEAN_FILE = DATA_DIR / "clean_goods.csv"
 DEMO_FILE = DATA_DIR / "clean_goods_demo.csv"
 RAW_FILE = DATA_DIR / "raw_goods.csv"
+BILI_FILE = DATA_DIR / "bili_goods.csv"
 
 # 关键字段：任一为空即剔除；数值字段统一转数值
 KEY_COLS = ["品类", "价格", "销量", "IP来源"]
@@ -63,6 +64,7 @@ FIELD_DICT = pd.DataFrame(
         ("采集日期", "日期", "数据时效标注"),
         ("链接", "文本（采集辅助）", "商品详情溯源，不参与统计"),
         ("关键词", "文本（采集辅助）", "检索词溯源，不参与统计"),
+        ("想要人数", "数值（人，B站专用）", "官方渠道热度代理，不参与销量与成交额统计"),
     ],
     columns=["字段", "类型", "用途"],
 )
@@ -382,6 +384,26 @@ def load_goods() -> tuple[pd.DataFrame, str]:
 
 
 @st.cache_data(show_spinner=False)
+def load_bili() -> pd.DataFrame:
+    """读取 B 站会员购采集结果；口径为官方定价 + 想要人数，不参与主样本成交统计。"""
+    if not BILI_FILE.exists():
+        return pd.DataFrame()
+    raw = _read_csv_safe(BILI_FILE)
+    if raw.empty:
+        return pd.DataFrame()
+
+    df = raw.copy()
+    for col in ("品类", "IP来源", "平台"):
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip().replace("", np.nan)
+    df["价格"] = df["价格"].map(_parse_number)
+    df["想要人数"] = df["想要人数"].map(_parse_number) if "想要人数" in df.columns else np.nan
+    df = df.dropna(subset=["品类", "价格", "IP来源"])
+    df = df[df["价格"] >= PRICE_FLOOR]  # 剔除定金链接等 0 元异常价
+    return df.reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
 def structure_by(df: pd.DataFrame, key: str) -> pd.DataFrame:
     """按指定维度汇总商品数、销量、成交额及占比，并按销量占比降序排列。"""
     work = df.copy()
@@ -510,8 +532,8 @@ k3.metric("价格中位数", f"{f['价格'].median():,.1f} 元")
 k4.metric("样本成交额", f"{turnover / 10000:,.1f} 万元")
 k5.metric("国谷成交额占比", f"{domestic_turnover / turnover:.1%}" if turnover else "—")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
-    ["M1 市场大盘", "M2 品类结构", "M3 价格分布", "M4 格局对比", "数据与口径"]
+tab1, tab2, tab3, tab4, tab_bili, tab5 = st.tabs(
+    ["M1 市场大盘", "M2 品类结构", "M3 价格分布", "M4 格局对比", "B站官方渠道", "数据与口径"]
 )
 
 # ----------------------------------------------------------------------------
@@ -912,6 +934,133 @@ with tab4:
     )
 
 # ----------------------------------------------------------------------------
+# B站官方渠道（口径独立：官方定价 + 想要热度，不与主样本合并统计）
+# ----------------------------------------------------------------------------
+with tab_bili:
+    st.markdown("#### B 站会员购：官方渠道价格与热度参照")
+    st.caption(
+        "会员购为 B 站官方自营与授权代理渠道，价格为官方定价，页面仅提供「人想要」热度、无成交字段。"
+        "本页数据单独建表，不与淘宝/天猫主样本合并计算均价与成交额。"
+    )
+
+    bili = load_bili()
+
+    if bili.empty:
+        st.warning(
+            f"未找到可用的 {BILI_FILE.name}。请先运行采集脚本：`python scripts/fetch_bilibili.py`，"
+            "完成后刷新本页。"
+        )
+    else:
+        b_price = bili["价格"]
+        b_want = bili["想要人数"].fillna(0)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("官方渠道样本数", f"{len(bili):,} 条")
+        c2.metric("价格中位数", f"{b_price.median():,.1f} 元")
+        c3.metric("价格 P75", f"{b_price.quantile(0.75):,.1f} 元")
+        c4.metric("累计想要人数", f"{b_want.sum() / 10000:,.1f} 万人")
+
+        left, right = st.columns([1, 1])
+        with left:
+            fig = px.box(
+                bili,
+                x="品类",
+                y="价格",
+                color="品类",
+                points="outliers",
+                title="B站官方渠道各品类价格分布（箱线图）",
+            )
+            fig.update_layout(showlegend=False, yaxis_title="价格（元/件）", xaxis_title="")
+            st.plotly_chart(fig, width="stretch")
+
+        with right:
+            agg = (
+                bili.groupby("品类", as_index=False)
+                .agg(商品数=("价格", "size"), 中位价=("价格", "median"), 想要人数=("想要人数", "sum"))
+                .sort_values("想要人数", ascending=False)
+            )
+            agg["想要人数"] = agg["想要人数"].fillna(0)
+            fig = px.bar(
+                agg,
+                x="想要人数",
+                y="品类",
+                orientation="h",
+                text="想要人数",
+                title="各品类累计「想要」热度",
+                color_discrete_sequence=["#FB7299"],
+            )
+            fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
+            fig.update_layout(
+                xaxis_title="想要人数（人）",
+                yaxis_title="",
+                yaxis=dict(categoryorder="total ascending"),
+                margin=dict(t=50, b=10),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        st.markdown("**官方渠道 vs 电商第三方：同品类价格中位数对照**")
+        taobao_med = f.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "淘宝中位价"})
+        bili_med = (
+            bili.groupby("品类", as_index=False)["价格"].median().rename(columns={"价格": "B站中位价"})
+        )
+        compare = taobao_med.merge(bili_med, on="品类", how="outer")
+        compare = compare.dropna(subset=["品类"])
+        if {"淘宝中位价", "B站中位价"}.issubset(compare.columns):
+            compare["价差（B站−淘宝）"] = compare["B站中位价"] - compare["淘宝中位价"]
+            compare["B站/淘宝"] = (
+                compare["B站中位价"] / compare["淘宝中位价"].replace(0, np.nan)
+            ).round(2)
+            compare = compare.sort_values("B站中位价", ascending=False)
+            st.dataframe(compare.round(1), hide_index=True, width="stretch")
+
+            both = compare.dropna(subset=["淘宝中位价", "B站中位价"])
+            if not both.empty:
+                chart_df = both.melt(
+                    id_vars="品类",
+                    value_vars=["淘宝中位价", "B站中位价"],
+                    var_name="渠道",
+                    value_name="中位价",
+                )
+                fig = px.bar(
+                    chart_df,
+                    x="品类",
+                    y="中位价",
+                    color="渠道",
+                    barmode="group",
+                    text="中位价",
+                    title="同品类价格中位数：淘宝第三方 vs B站官方",
+                    color_discrete_sequence=[COLOR_ACTUAL, "#FB7299"],
+                )
+                fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
+                fig.update_layout(
+                    yaxis_title="价格（元/件）",
+                    xaxis_title="",
+                    legend=dict(orientation="h", y=1.12, title=""),
+                    margin=dict(t=80),
+                )
+                st.plotly_chart(fig, width="stretch")
+                st.caption(
+                    "对照仅作价格层级参照：淘宝为第三方店铺成交口径，B站为官方定价，"
+                    "两者定价机制不同，差值不代表溢价或折价。"
+                )
+        else:
+            st.caption("当前筛选样本缺少可对照的品类，请放宽侧边栏筛选。")
+
+        st.markdown("**官方渠道明细（按想要人数排序，前 50 条）**")
+        show_b = [c for c in ["商品名称", "品类", "价格", "想要人数", "IP来源", "平台"] if c in bili.columns]
+        st.dataframe(
+            bili.sort_values("想要人数", ascending=False)[show_b].head(50),
+            hide_index=True,
+            width="stretch",
+        )
+
+        st.info(
+            "**渠道结论**：B 站会员购以官方定价售卖，吧唧与亚克力类单价集中在数十元区间，"
+            "与淘宝第三方店铺的价格层级接近但机制不同；热度集中在少数头部 IP 与官方自有周边。"
+            "该渠道数据仅作价格与热度参照，不参与主样本结构占比与成交额统计。",
+            icon="📌",
+        )
+
+# ----------------------------------------------------------------------------
 # M5 数据与口径（筛选联动结果、导出、字段字典、评估指标）
 # ----------------------------------------------------------------------------
 with tab5:
@@ -925,13 +1074,32 @@ with tab5:
     st.markdown("**商品数据字段字典**")
     st.dataframe(FIELD_DICT, hide_index=True, width="stretch")
 
+    bili_for_note = load_bili()
+    st.markdown("**渠道数据分区**")
+    ch_df = pd.DataFrame(
+        [
+            ("淘宝 / 天猫（主样本）",
+             f"{len(df_all)} 条",
+             "第三方店铺成交口径：价格 + 人付款",
+             "参与 M2—M4 全部结构、价格、成交额统计"),
+            ("B站会员购（官方渠道）",
+             f"{len(bili_for_note)} 条" if not bili_for_note.empty else "未采集",
+             "官方自营与授权代理：官方定价 + 人想要",
+             "仅作价格与热度参照，不参与结构占比与成交额统计"),
+        ],
+        columns=["渠道", "样本量", "口径", "在看板中的用途"],
+    )
+    st.dataframe(ch_df, hide_index=True, width="stretch")
+
     st.markdown("**清洗规则**")
     st.markdown(
         "1. 剔除品类、价格、销量、IP 来源任一关键字段为空的记录；\n"
         f"2. 价格统一为元/件，区间价取首个报价；低于 {PRICE_FLOOR:.1f} 元的电子文件、单件引流或异常报价予以剔除；销量文本支持「万 / 千 / k」单位换算为件；\n"
         "3. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
         "4. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
-        "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。"
+        "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
+        "6. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量，"
+        "仅用于「B站官方渠道」页的价格与热度参照，不与主样本合并。"
     )
 
     st.markdown("**当前筛选结果与导出**")
