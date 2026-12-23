@@ -1057,14 +1057,14 @@ st.caption(
     else f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）"
 )
 
-tab1, tab2, tab3, tab4, tab_bili, tab_chat, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab_chat, tab_bili, tab5 = st.tabs(
     [
         "M1 市场大盘",
         "M2 品类结构",
         "M3 价格分布",
         "M4 格局对比",
-        "B站官方渠道",
         "问价助手",
+        "渠道明细",
         "数据与口径",
     ]
 )
@@ -1151,9 +1151,8 @@ with tab2:
     mode = st.radio(
         "统计口径",
         [
-            "商品样本口径（当前筛选）",
+            "商品样本口径（当前筛选，含各官方渠道）",
             "报告口径（闲鱼 2025Q1 成交占比）",
-            "B站官方渠道口径（会员购在售条数）",
         ],
         horizontal=True,
     )
@@ -1225,77 +1224,6 @@ with tab2:
                 f"**M2 结论**：样本内「{top['品类']}」以销量占比 {top['销量占比_%']:.1f}%、"
                 f"成交额占比 {top['成交额占比_%']:.1f}% 居首{second_txt}；"
                 "低价高频、格位丰富的徽章类更容易形成套装与复购。占比为当前筛选样本内结构，不外推总体。",
-                icon="📌",
-            )
-
-    elif mode.startswith("B站"):
-        bdf = load_bili()
-        if bdf.empty:
-            st.warning(f"未找到可用的 {BILI_FILE.name}。请先运行 `python scripts/fetch_bilibili.py` 采集后刷新。")
-        else:
-            bstruct = (
-                bdf.groupby("品类", as_index=False)
-                .agg(商品数=("价格", "size"), 中位价=("价格", "median"), 想要人数=("想要人数", "sum"))
-            )
-            bstruct["想要人数"] = bstruct["想要人数"].fillna(0)
-            bstruct["条数占比_%"] = bstruct["商品数"] / bstruct["商品数"].sum() * 100
-            bstruct = bstruct.sort_values("商品数", ascending=False).reset_index(drop=True)
-
-            c1, c2 = st.columns([1, 1])
-            with c1:
-                fig = px.pie(
-                    bstruct,
-                    names="品类",
-                    values="条数占比_%",
-                    hole=0.45,
-                    title="会员购在售 SKU 品类结构（条数占比）",
-                )
-                fig.update_traces(textinfo="label+percent")
-                st.plotly_chart(fig, width="stretch")
-
-            with c2:
-                src_agg = (
-                    bdf.groupby("IP来源", as_index=False)
-                    .agg(商品数=("价格", "size"), 中位价=("价格", "median"))
-                    .sort_values("商品数", ascending=False)
-                )
-                fig = px.bar(
-                    src_agg,
-                    x="IP来源",
-                    y="商品数",
-                    text="商品数",
-                    title="官方渠道在售 SKU 的国谷 / 日谷构成",
-                    color="IP来源",
-                )
-                fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
-                fig.update_layout(showlegend=False, yaxis_title="在售条数", xaxis_title="")
-                st.plotly_chart(fig, width="stretch")
-
-            st.markdown("**结构表（B站会员购官方渠道）**")
-            st.dataframe(
-                bstruct[["品类", "商品数", "条数占比_%", "中位价", "想要人数"]]
-                .rename(
-                    columns={
-                        "条数占比_%": "条数占比（%）",
-                        "中位价": "中位价（元）",
-                        "想要人数": "累计想要人数",
-                    }
-                )
-                .round(1),
-                hide_index=True,
-                width="stretch",
-            )
-            st.caption(
-                f"口径：{BILI_FILE.name}，共 {len(bdf)} 条在售 SKU（已剔除非正价链接）。"
-                "会员购不公开成交量，此处占比为**在售 SKU 条数结构**，反映官方铺货重心，"
-                "与闲鱼成交占比、第三方店铺成交结构不可直接比较。"
-            )
-
-            top_b = bstruct.iloc[0]
-            st.info(
-                f"**M2 结论（官方渠道口径）**：会员购在售 SKU 中「{top_b['品类']}」占 "
-                f"{top_b['条数占比_%']:.1f}%，中位价 {top_b['中位价']:.1f} 元，为官方重点铺货品类；"
-                "该口径衡量官方供货宽度而非成交结构，引用时需与成交口径分开表述。",
                 icon="📌",
             )
 
