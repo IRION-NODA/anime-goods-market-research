@@ -461,9 +461,37 @@ def merge_jp_official(df: pd.DataFrame) -> pd.DataFrame:
     return merged
 
 
+def merge_bili_official(df: pd.DataFrame) -> pd.DataFrame:
+    """把 B 站会员购官方定价并入主表，作为与淘宝/天猫/日本官方并列的平台。
+    B 站无成交数据，销量记 0；其「想要人数」作为热度参考单独带出，不参与成交统计。"""
+    b = load_bili()
+    if b.empty or df is None or df.empty:
+        return df
+    add = pd.DataFrame(
+        {
+            "商品名称": b["商品名称"].astype(str),
+            "品类": b["品类"].astype(str),
+            "价格": b["价格"],
+            "销量": 0,
+            "IP来源": b["IP来源"].astype(str),
+            "平台": "B站会员购",
+            "想要人数": b["想要人数"] if "想要人数" in b.columns else np.nan,
+            "采集日期": b["采集日期"] if "采集日期" in b.columns else "",
+            "链接": b["链接"] if "链接" in b.columns else "",
+        }
+    )
+    for col in df.columns:
+        if col not in add.columns:
+            add[col] = np.nan
+    merged = pd.concat([df, add[df.columns]], ignore_index=True)
+    merged["销量"] = pd.to_numeric(merged["销量"], errors="coerce").fillna(0).round().astype(int)
+    return merged
+
+
 # ----------------------------------------------------------------------------
 # 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
-# ----------------------------------------------------------------------------DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+# ----------------------------------------------------------------------------
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_MODEL = "deepseek-chat"
 
@@ -496,18 +524,34 @@ def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
         t = main_df.copy()
         if "平台" not in t.columns:
             t["平台"] = "淘宝"
+        plat = t["平台"].astype(str)
         t["热度"] = t["销量"] if "销量" in t.columns else np.nan
         t["热度口径"] = "人付款"
-        is_jp = t["平台"].astype(str).str.contains("日本官方", na=False)
+        is_jp = plat.str.contains("日本官方", na=False)
         if is_jp.any():
             t.loc[is_jp, "热度"] = np.nan
             t.loc[is_jp, "热度口径"] = "无公开成交"
+        is_bili = plat.str.contains("B站|哔哩", na=False)
+        if is_bili.any():
+            t.loc[is_bili, "热度"] = (
+                pd.to_numeric(t.loc[is_bili, "想要人数"], errors="coerce")
+                if "想要人数" in t.columns
+                else np.nan
+            )
+            t.loc[is_bili, "热度口径"] = "人想要"
         frames.append(t)
 
-    bili = load_bili()
+    # 主样本里还没有 B 站时才单独补进来（避免重复计数）
+    has_bili = bool(
+        main_df is not None
+        and not main_df.empty
+        and "平台" in main_df.columns
+        and main_df["平台"].astype(str).str.contains("B站|哔哩", na=False).any()
+    )
+    bili = pd.DataFrame() if has_bili else load_bili()
     if not bili.empty:
         b = bili.copy()
-        b["平台"] = "哔哩哔哩会员购"
+        b["平台"] = "B站会员购"
         b["热度"] = b["想要人数"] if "想要人数" in b.columns else np.nan
         b["热度口径"] = "人想要"
         frames.append(b)
@@ -894,6 +938,12 @@ if _jp_count:
     df_all = merge_jp_official(df_all)
     data_source_note = f"{data_source_note}｜并入日本官方渠道 {_jp_count} 条（按 1 日元≈0.048 元折算）"
 
+# B 站会员购官方定价同样并入主样本，作为并列平台
+_bili_count = len(load_bili())
+if _bili_count:
+    df_all = merge_bili_official(df_all)
+    data_source_note = f"{data_source_note}｜并入 B 站会员购 {_bili_count} 条（官方定价，销量记 0）"
+
 if df_all.empty:
     st.error("商品数据为空：请检查 data/ 目录下的 clean_goods.csv 或 raw_goods.csv。")
     st.stop()
@@ -1159,7 +1209,8 @@ with tab2:
         )
         st.caption(
             f"样本量 {len(f)} 条；占比为该筛选样本内的相对结构，不外推总体。"
-            "日本官方渠道无公开成交数据，销量与成交额按 0 计——其条数计入商品数，但不计入销量占比。"
+            "日本官方与 B 站会员购均为官方定价渠道，无公开成交数据，销量与成交额按 0 计——"
+            "其条数计入商品数，但不计入销量占比。"
         )
 
         if not struct.empty:
@@ -1503,13 +1554,14 @@ with tab4:
     )
 
 # ----------------------------------------------------------------------------
-# B站官方渠道（口径独立：官方定价 + 想要热度，不与主样本合并统计）
+# B站官方渠道（明细页：官方定价 + 想要热度；数据同时已并入主样本作为并列平台）
 # ----------------------------------------------------------------------------
 with tab_bili:
-    st.markdown("#### B 站会员购：官方渠道价格与热度参照")
+    st.markdown("#### B 站会员购：官方渠道价格与热度明细")
     st.caption(
         "会员购为 B 站官方自营与授权代理渠道，价格为官方定价，页面仅提供「人想要」热度、无成交字段。"
-        "本页数据单独建表，不与淘宝/天猫主样本合并计算均价与成交额。"
+        "**这些数据已并入主样本**，作为与淘宝/天猫/日本官方并列的平台参与价格分析（销量记 0，"
+        "不计入销量与成交额）；本页保留完整明细供单条核对。"
     )
 
     bili = load_bili()
@@ -1714,13 +1766,13 @@ with tab5:
     ch_df = pd.DataFrame(
         [
             ("淘宝 / 天猫（主样本）",
-             f"{len(df_all)} 条",
+             f"{len(df_all) - len(load_jp()) - len(bili_for_note)} 条",
              "第三方店铺成交口径：价格 + 人付款",
              "参与 M2—M4 全部结构、价格、成交额统计"),
             ("B站会员购（官方渠道）",
              f"{len(bili_for_note)} 条" if not bili_for_note.empty else "未采集",
              "官方自营与授权代理：官方定价 + 人想要",
-             "仅作价格与热度参照，不参与结构占比与成交额统计"),
+             "已并入主样本，与淘宝/天猫同轴参与价格分析；无成交数据，销量记 0，热度记「人想要」"),
             ("日本官方渠道（Animate 等）",
              f"{len(load_jp())} 条" if not load_jp().empty else "未采集",
              "日本通贩站点含税定价，按 1 日元≈0.048 元折算",
@@ -1739,8 +1791,9 @@ with tab5:
         "4. 品类按标题关键词归并为 6 类：吧唧（徽章）、纸制品、亚克力制品、卡牌、毛绒、手办；未命中记「其他」；\n"
         "5. IP 来源按 IP 出品方归并为「国谷 / 日谷」；未命中名单记「未知」，可人工复核后回填；\n"
         "6. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
-        "7. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量，"
-        "仅用于「B站官方渠道」页的价格与热度参照，不与主样本合并。"
+        "7. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量；"
+        "看板启动时并入主样本，与淘宝/天猫/日本官方在同一价格轴上平等参与分析，"
+        "其热度口径单独标注为「人想要」，不计入销量与成交额。"
     )
 
     _raw_clean = _read_csv_safe(CLEAN_FILE)
