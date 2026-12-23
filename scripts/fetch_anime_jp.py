@@ -35,23 +35,32 @@ SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 OUT_FILE = DATA_DIR / "jp_official_goods.csv"
 
-# 只保留日本官方 / 授权通贩站点，避免混入煤炉、雅虎拍卖等二手平台
+# 只保留日本官方 / 授权一手通贩站点，避免混入煤炉、雅虎拍卖等二手平台
+# 新增：AmiAmi（日本最大周边通贩）、宝可梦中心官方、KADOKAWA 官方店、ブシロード官方、三丽鸥官方
 SITE_FILTER = (
     "site:anime-store.jp OR site:animate-onlineshop.jp OR site:aniplexplus.com "
-    "OR site:goodsmile.com OR site:movic.jp OR site:bandainamco-am.co.jp"
+    "OR site:goodsmile.com OR site:movic.jp OR site:bandainamco-am.co.jp "
+    "OR site:amiami.com OR site:pokemoncenter-online.com OR site:kadokawa.co.jp "
+    "OR site:bushiroad-creative.com OR site:sanrio.co.jp"
 )
 
 # 品类词（日文）→ 本项目品类
 CATEGORY_MAP = {
     "缶バッジ": "吧唧（徽章）",
     "トレーディング缶バッジ": "吧唧（徽章）",
+    "カンバッジ": "吧唧（徽章）",
     "アクリルスタンド": "亚克力制品",
     "アクリルキーホルダー": "亚克力制品",
+    "アクリルチャーム": "亚克力制品",
+    "ラバーストラップ": "亚克力制品",
     "色紙": "纸制品",
     "クリアファイル": "纸制品",
+    "ステッカー": "纸制品",
+    "ポストカード": "纸制品",
     "ぬいぐるみ": "毛绒",
     "マスコット": "毛绒",
     "フィギュア": "手办",
+    "タペストリー": "其他",
 }
 
 KEYWORDS = list(CATEGORY_MAP.keys())
@@ -118,9 +127,10 @@ def category_of(keyword: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--count", type=int, default=20, help="每个关键词返回条数（1-50）")
+    ap.add_argument("--count", type=int, default=40, help="每个关键词返回条数（1-50）")
     ap.add_argument("--rate", type=float, default=0.048, help="日元兑人民币参考汇率")
     ap.add_argument("--clean-only", action="store_true", help="不联网，仅对已有 CSV 重新清洗")
+    ap.add_argument("--fresh", action="store_true", help="不与历史 CSV 合并，直接覆盖")
     args = ap.parse_args()
 
     if args.clean_only:
@@ -186,11 +196,27 @@ def main() -> int:
         return 1
 
     df = pd.DataFrame(rows).sort_values(["品类", "价格_日元"]).reset_index(drop=True)
+
+    # 默认与历史样本合并（按链接去重），避免单次采集覆盖掉此前数据
+    if not args.fresh and OUT_FILE.exists():
+        try:
+            old = pd.read_csv(OUT_FILE, encoding="utf-8-sig")
+            if not old.empty:
+                _before = len(old)
+                df = pd.concat([old, df], ignore_index=True)
+                df = df.drop_duplicates(subset=["链接"] if "链接" in df.columns else None)
+                print(f"与历史样本合并：原 {_before} 条 + 本次 → 去重后 {len(df)} 条")
+        except (OSError, ValueError, pd.errors.EmptyDataError):
+            print("历史 CSV 读取失败，本次结果直接覆盖")
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     df.to_csv(OUT_FILE, index=False, encoding="utf-8-sig")
 
     print(f"\n共 {len(df)} 条 → {OUT_FILE}")
     print(df["品类"].value_counts().to_string())
+    if "站点" in df.columns:
+        print("站点分布：")
+        print(df["站点"].value_counts().head(10).to_string())
     print(f"日元价格中位数：{df['价格_日元'].median():.0f} 円（折算约 {df['价格_元'].median():.1f} 元）")
     print(f"参考汇率：1 日元 = {args.rate} 元人民币")
     return 0

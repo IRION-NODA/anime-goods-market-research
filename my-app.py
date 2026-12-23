@@ -240,6 +240,7 @@ DEMO_FILE = DATA_DIR / "clean_goods_demo.csv"
 RAW_FILE = DATA_DIR / "raw_goods.csv"
 BILI_FILE = DATA_DIR / "bili_goods.csv"
 JP_FILE = DATA_DIR / "jp_official_goods.csv"
+QIANDAO_FILE = DATA_DIR / "qiandao_goods.csv"
 
 # 关键字段：任一为空即剔除；数值字段统一转数值
 KEY_COLS = ["品类", "价格", "销量", "IP来源"]
@@ -269,7 +270,9 @@ FIELD_DICT = pd.DataFrame(
         ("采集日期", "日期", "数据时效标注"),
         ("链接", "文本（采集辅助）", "商品详情溯源，不参与统计"),
         ("关键词", "文本（采集辅助）", "检索词溯源，不参与统计"),
-        ("想要人数", "数值（人，B站专用）", "官方渠道热度代理，不参与销量与成交额统计"),
+        ("想要人数", "数值（人，B站/千岛）", "官方渠道与社区热度代理，不参与销量与成交额统计"),
+        ("浏览数", "数值（次，千岛专用）", "千岛图鉴页浏览量，仅作热度参照"),
+        ("出品公司", "文本（千岛专用）", "品牌/厂商溯源，用于区分授权方与同人"),
     ],
     columns=["字段", "类型", "用途"],
 )
@@ -475,6 +478,9 @@ IMPORT_IPS: list[str] = [
     "角落生物", "sumikko", "主播女孩", "我们不可能成为恋人",
     # 第四批：淘宝未知逐条核对（日系与游戏 IP）
     "全职猎人", "西索", "超级赛亚人", "水伊布", "伊布", "山田",
+    # 第五批：千岛图鉴 IP 名补入（vtuber／乙女／老番合集）
+    "彩虹社", "idolish7", "girls band cry", "催眠麦克风", "怪兽8号",
+    "美妙天堂", "美妙频道", "美妙旋律", "魔鬼恋人", "金鱼坡上行", "守护甜心",
 ]
 
 # 非国非日的其他 IP（美漫、韩游、海外潮玩等）：单列，避免污染国谷/日谷价格
@@ -516,7 +522,7 @@ NON_ANIME_BRAND_PATTERN = (
 
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
 # 图表展示用的平台顺序（与数据里的「平台」取值一致）
-PLATFORM_ORDER = ["淘宝", "天猫", "B站会员购", "日本官方"]
+PLATFORM_ORDER = ["淘宝", "天猫", "B站会员购", "千岛", "日本官方"]
 COLOR_ACTUAL, COLOR_FORECAST = "#D65C90", "#F2C2D6"
 
 
@@ -859,6 +865,100 @@ def merge_bili_official(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ----------------------------------------------------------------------------
+# 千岛：谷子图鉴（官方发售价 + 社区热度），作为第五个并列平台
+# ----------------------------------------------------------------------------
+# 千岛收录了潮玩盲盒与卡牌等非动漫谷子品类，接入时单独剔除，避免污染谷子价格带
+QIANDAO_EXCLUDE_PATTERN = (
+    "泡泡玛特|labubu|拉布布|dimoo|skullpanda|molly|tnt space|tntspace|hirono"
+    "|搪胶|盲盒|积木|卡游|宝可梦卡|集换式|trading card"
+)
+# 潮玩自有 IP（无动漫作品授权），名字太短不宜进正则，按 IP 值精确剔除
+QIANDAO_EXCLUDE_IPS = {
+    "泡泡玛特", "Molly", "THE MONSTERS", "DORA", "右右酱",
+    "LuLu罐头猪", "DUIDUIDUI怼堆堆", "谷谷咪GUGUMI",
+}
+
+
+@st.cache_data(show_spinner=False)
+def load_qiandao() -> pd.DataFrame:
+    """读取千岛谷子图鉴采集结果。
+
+    口径：价格为品牌官方建议零售价（日元已按参考汇率折算），不是二手成交价；
+    「想要人数 / 浏览数」为社区热度，销量无公开数据，统一记 0。
+    """
+    if not QIANDAO_FILE.exists():
+        return pd.DataFrame()
+    raw = _read_csv_safe(QIANDAO_FILE)
+    if raw.empty:
+        return pd.DataFrame()
+
+    df = raw.copy()
+    df["商品名称"] = df.get("商品名", "").astype(str).str.strip()
+    df["品类"] = df.get("品类", "").astype(str).str.strip().replace("", np.nan)
+    df["价格"] = pd.to_numeric(df.get("价格_元"), errors="coerce")
+    # 千岛的 IP 字段是平台登记的规范 IP 名，比标题匹配更准，优先用它判定国谷/日谷
+    ip_blob = (
+        df.get("IP", "").fillna("").astype(str)
+        + " " + df.get("角色", "").fillna("").astype(str)
+        + " " + df["商品名称"]
+    )
+    df["IP来源"] = ip_blob.map(classify_ip)
+    df["销量"] = 0
+    df["平台"] = "千岛"
+    df["店铺"] = "千岛图鉴"
+    df["店铺类型"] = "官方店"
+    df["想要人数"] = pd.to_numeric(df.get("想要人数"), errors="coerce")
+    df["浏览数"] = pd.to_numeric(df.get("浏览数"), errors="coerce")
+    df["出品公司"] = df.get("出品公司", "").astype(str)
+    df["采集日期"] = ""
+
+    df = df.dropna(subset=["品类", "价格"])
+    df = df[df["价格"] >= PRICE_FLOOR]
+    df = df[~df["品类"].astype(str).isin(CATEGORY_EXCLUDE)]
+    if not df.empty:
+        blob = (df["商品名称"] + " " + df["出品公司"] + " " + df.get("IP", "").fillna("").astype(str)).astype(str)
+        keep = ~blob.str.contains(QIANDAO_EXCLUDE_PATTERN, na=False, regex=True, case=False)
+        keep &= ~blob.str.contains(CUSTOM_PATTERN, na=False, regex=True)
+        _ip_exact = df.get("IP", pd.Series([""] * len(df))).fillna("").astype(str).str.strip()
+        keep &= ~_ip_exact.isin(QIANDAO_EXCLUDE_IPS)
+        if keep.sum() > 0:
+            df = df[keep]
+    return df.reset_index(drop=True)
+
+
+def merge_qiandao(df: pd.DataFrame) -> pd.DataFrame:
+    """把千岛图鉴并入主表，作为与淘宝/天猫/B站/日本官方并列的第五个平台。
+    千岛无公开成交数据，销量记 0；「想要人数 / 浏览数」作为社区热度单独带出。"""
+    qd = load_qiandao()
+    if qd.empty or df is None or df.empty:
+        return df
+    add = pd.DataFrame(
+        {
+            "商品名称": qd["商品名称"],
+            "品类": qd["品类"],
+            "价格": qd["价格"],
+            "销量": 0,
+            "IP来源": qd["IP来源"],
+            "平台": "千岛",
+            "店铺": "千岛图鉴",
+            "店铺类型": "官方店",
+            "想要人数": qd["想要人数"],
+            "浏览数": qd["浏览数"],
+            "出品公司": qd["出品公司"],
+            "采集日期": "",
+            "链接": qd["链接"] if "链接" in qd.columns else "",
+        }
+    )
+    for col in df.columns:
+        if col not in add.columns:
+            add[col] = np.nan
+    _extra = [c for c in add.columns if c not in df.columns]
+    merged = pd.concat([df, add[df.columns.tolist() + _extra]], ignore_index=True)
+    merged["销量"] = pd.to_numeric(merged["销量"], errors="coerce").fillna(0).round().astype(int)
+    return merged
+
+
+# ----------------------------------------------------------------------------
 # 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
 # ----------------------------------------------------------------------------
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
@@ -909,6 +1009,14 @@ def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
                 else np.nan
             )
             t.loc[is_bili, "热度口径"] = "人想要"
+        is_qd = plat.str.contains("千岛", na=False)
+        if is_qd.any():
+            t.loc[is_qd, "热度"] = (
+                pd.to_numeric(t.loc[is_qd, "想要人数"], errors="coerce")
+                if "想要人数" in t.columns
+                else np.nan
+            )
+            t.loc[is_qd, "热度口径"] = "人想要"
         frames.append(t)
 
     # 主样本里还没有 B 站时才单独补进来（避免重复计数）
@@ -1324,6 +1432,12 @@ _bili_count = len(load_bili())
 if _bili_count:
     df_all = merge_bili_official(df_all)
     data_source_note = f"{data_source_note}｜并入 B 站会员购 {_bili_count} 条（官方定价，销量记 0）"
+
+# 千岛谷子图鉴：官方发售价 + 社区热度，作为第五个并列平台
+_qiandao_count = len(load_qiandao())
+if _qiandao_count:
+    df_all = merge_qiandao(df_all)
+    data_source_note = f"{data_source_note}｜并入千岛图鉴 {_qiandao_count} 条（官方发售价，销量记 0）"
 
 if df_all.empty:
     st.error("商品数据为空：请检查 data/ 目录下的 clean_goods.csv 或 raw_goods.csv。")
@@ -2134,8 +2248,8 @@ with tab3:
 with tab4:
     st.markdown("#### 格局对比：同一平台内的国谷 vs 日谷价格")
     st.caption(
-        "口径：只用**价格**比较，且只在**同一个平台内部**比较。B站会员购与日本官方只有官方定价、没有成交量字段，"
-        "用价格可以让四个渠道落在同一维度上；分平台比较则排除了渠道定价体系的差异，剩下的价差才反映 IP 本身。"
+        "口径：只用**价格**比较，且只在**同一个平台内部**比较。B站会员购、千岛与日本官方只有官方定价、没有成交量字段，"
+        "用价格可以让五个渠道落在同一维度上；分平台比较则排除了渠道定价体系的差异，剩下的价差才反映 IP 本身。"
     )
 
     IP_COLORS = {"国谷": COLOR_ACTUAL, "日谷": "#F58518"}
@@ -2278,9 +2392,9 @@ with tab4:
 with tab_bili:
     st.markdown("#### 渠道明细：各平台的价格与热度")
     st.caption(
-        "四个渠道并列：淘宝、天猫为第三方店铺（价格是成交口径，热度只有「付款人数」）；"
-        "B站会员购、日本官方为官方定价（B站公开「想要人数」，日本官方不公开任何热度）。"
-        "四种口径不可相加、不可互换，页面按各自口径分别标注；这些数据同时已并入主样本参与价格分析。"
+        "五个渠道并列：淘宝、天猫为第三方店铺（价格是成交口径，热度只有「付款人数」）；"
+        "B站会员购、千岛为官方发售价（都公开「想要人数」）；日本官方为官方定价（不公开任何热度）。"
+        "五种口径不可相加、不可互换，页面按各自口径分别标注；这些数据同时已并入主样本参与价格分析。"
     )
 
     if f.empty:
@@ -2298,6 +2412,10 @@ with tab_bili:
         if "想要人数" in ch.columns:
             ch.loc[_m_bi, "热度"] = pd.to_numeric(ch.loc[_m_bi, "想要人数"], errors="coerce")
         ch.loc[_m_bi, "热度口径"] = "想要人数"
+        _m_qd = ch["平台"] == "千岛"
+        if "想要人数" in ch.columns:
+            ch.loc[_m_qd, "热度"] = pd.to_numeric(ch.loc[_m_qd, "想要人数"], errors="coerce")
+        ch.loc[_m_qd, "热度口径"] = "想要人数"
         ch.loc[ch["平台"] == "日本官方", "热度口径"] = "不公开"
 
         _present = list(ch["平台"].dropna().unique())
@@ -2380,7 +2498,7 @@ with tab_bili:
         piv = piv[[p for p in _ordered if p in piv.columns]]
         piv = piv.reset_index()
         _third = ch[ch["平台"].isin(["淘宝", "天猫"])].groupby("品类")["价格"].median()
-        _official = ch[ch["平台"].isin(["B站会员购", "日本官方"])].groupby("品类")["价格"].median()
+        _official = ch[ch["平台"].isin(["B站会员购", "日本官方", "千岛"])].groupby("品类")["价格"].median()
         piv["第三方中位价"] = piv["品类"].map(_third)
         piv["官方中位价"] = piv["品类"].map(_official)
         piv["官方/第三方"] = (
@@ -2395,7 +2513,7 @@ with tab_bili:
         )
         st.dataframe(_piv_show, hide_index=True, width="stretch")
         st.caption(
-            "「官方/第三方」为 B站与日本官方合并后的中位价，除以淘宝+天猫合并中位价；"
+            "「官方/第三方」为 B站、日本官方与千岛合并后的中位价，除以淘宝+天猫合并中位价；"
             ">1 表示官方渠道更贵。两者定价机制不同（官方定价 vs 店铺成交价），差值不代表溢价或折价。"
         )
 
@@ -2521,8 +2639,12 @@ with tab_bili:
             )
         _tb_n = int((ch["平台"].isin(["淘宝", "天猫"])).sum())
         _bi_n = int((ch["平台"] == "B站会员购").sum())
+        _qd_n = int((ch["平台"] == "千岛").sum())
         _jp_n = int((ch["平台"] == "日本官方").sum())
-        _lines.append(f"样本构成为淘宝/天猫 {_tb_n:,} 条、B站会员购 {_bi_n:,} 条、日本官方 {_jp_n:,} 条")
+        _lines.append(
+            f"样本构成为淘宝/天猫 {_tb_n:,} 条、B站会员购 {_bi_n:,} 条、"
+            f"千岛 {_qd_n:,} 条、日本官方 {_jp_n:,} 条"
+        )
         if not _heat_vals.empty and scope != "全部平台":
             _lines.append(f"该渠道累计{_heat_unit} {_heat_vals.sum():,.0f}")
         st.info("**渠道结论**：" + "；".join(_lines) + "。", icon="📌")

@@ -8,6 +8,10 @@ data/raw_goods.csv
 data/clean_goods.csv
 data/bili_goods.csv
 data/jp_official_goods.csv
+data/qiandao_goods.csv
+data/*backup*.csv
+data/bili_goods_origin874.csv
+data/_crawl.*
 data/_debug_html/
 # 采集运行日志
 crawl.log
