@@ -34,6 +34,13 @@ import plotly.graph_objects as go
 import requests
 import streamlit as st
 
+# 全局默认配色：粉紫系，未单独指定颜色的图表沿用此序列
+px.defaults.template = "plotly_white"
+px.defaults.color_discrete_sequence = [
+    "#D65C90", "#F2A0C0", "#9B6BE8", "#F2C14E",
+    "#8FA8C8", "#7FCBB9", "#E8836B", "#C4B7E8",
+]
+
 # ----------------------------------------------------------------------------
 # 0. 页面与路径配置
 # ----------------------------------------------------------------------------
@@ -54,21 +61,21 @@ st.markdown(
     """
     <style>
     :root{
-      --ink:#1B2138;
-      --ink-soft:#5A6480;
-      --brand:#5B7CFA;
-      --brand2:#FB7299;
-      --line:rgba(91,124,250,.12);
-      --shadow:0 6px 24px rgba(66,86,160,.08);
+      --ink:#2A1B24;
+      --ink-soft:#6B5563;
+      --brand:#EC6A9C;
+      --brand2:#9B6BE8;
+      --line:rgba(236,106,156,.16);
+      --shadow:0 6px 24px rgba(180,60,110,.10);
     }
 
-    /* 背景：三个柔光斑 + 竖向渐变，固定不随滚动 */
+    /* 背景：粉紫柔光斑 + 竖向粉白渐变，固定不随滚动 */
     [data-testid="stAppViewContainer"]{
       background:
-        radial-gradient(1100px 560px at 6% -6%, rgba(91,124,250,.16), transparent 62%),
-        radial-gradient(950px 520px at 96% 0%, rgba(251,114,153,.14), transparent 58%),
-        radial-gradient(900px 600px at 50% 108%, rgba(124,107,245,.10), transparent 62%),
-        linear-gradient(180deg,#F7F9FF 0%,#F2F6FE 46%,#FDF8FB 100%);
+        radial-gradient(1100px 560px at 6% -6%, rgba(236,106,156,.20), transparent 62%),
+        radial-gradient(950px 520px at 96% 0%, rgba(255,179,208,.24), transparent 58%),
+        radial-gradient(900px 600px at 50% 108%, rgba(155,107,232,.12), transparent 62%),
+        linear-gradient(180deg,#FFF8FC 0%,#FFF1F8 46%,#F8F4FF 100%);
       background-attachment:fixed;
     }
     [data-testid="stHeader"]{
@@ -83,24 +90,37 @@ st.markdown(
     h4::before{
       content:""; position:absolute; left:0; top:50%; transform:translateY(-50%);
       width:4px; height:17px; border-radius:2px;
-      background:linear-gradient(180deg,#5B7CFA,#FB7299);
+      background:linear-gradient(180deg,#EC6A9C,#9B6BE8);
     }
     [data-testid="stCaptionContainer"] p{color:#7C86A0; font-size:.80rem;}
 
     /* 顶部英雄区 */
     .hero{
-      position:relative; border-radius:22px; padding:26px 30px; margin:2px 0 18px;
-      background:linear-gradient(118deg,#2B3A8F 0%,#4E6BE0 42%,#7C6BF5 68%,#FB7299 100%);
-      box-shadow:0 16px 40px rgba(59,79,160,.24);
+      position:relative; border-radius:22px; padding:26px 250px 26px 30px; margin:2px 0 18px;
+      min-height:212px; display:flex; flex-direction:column; justify-content:center;
+      background:linear-gradient(118deg,#9E2A63 0%,#D94C86 40%,#F077A9 68%,#FFB0CE 100%);
+      box-shadow:0 16px 40px rgba(180,50,105,.26);
       color:#fff; overflow:hidden;
     }
     .hero::after{
       content:""; position:absolute; right:-70px; top:-80px; width:290px; height:290px; border-radius:50%;
-      background:radial-gradient(circle,rgba(255,255,255,.38),transparent 66%);
+      background:radial-gradient(circle,rgba(255,255,255,.34),transparent 66%);
     }
     .hero::before{
-      content:""; position:absolute; right:70px; bottom:-90px; width:220px; height:220px; border-radius:50%;
-      background:radial-gradient(circle,rgba(255,255,255,.18),transparent 68%);
+      content:""; position:absolute; left:0; bottom:0; width:100%; height:100%;
+      background-image:url("/app/static/chara_dots.png");
+      background-repeat:no-repeat; background-position:right -30px bottom -60px; background-size:340px;
+      opacity:.16; pointer-events:none;
+    }
+    .hero > *{position:relative; z-index:2;}
+    .hero-chara{
+      position:absolute; right:14px; bottom:-6px; height:208px; width:auto; z-index:3;
+      filter:drop-shadow(0 10px 18px rgba(120,30,70,.30));
+      animation:floaty 5.5s ease-in-out infinite;
+    }
+    @keyframes floaty{
+      0%,100%{transform:translateY(0) rotate(-1deg);}
+      50%{transform:translateY(-9px) rotate(1deg);}
     }
     .hero-kicker{font-size:11.5px; letter-spacing:.2em; text-transform:uppercase; opacity:.8;}
     .hero h1{margin:9px 0 7px; font-size:33px; font-weight:800; color:#fff; line-height:1.25;}
@@ -114,27 +134,27 @@ st.markdown(
     /* KPI 卡片 */
     [data-testid="stMetric"]{
       position:relative; overflow:hidden;
-      background:linear-gradient(165deg,#FFFFFF 0%,#FAFBFF 100%);
+      background:linear-gradient(165deg,#FFFFFF 0%,#FFF9FC 100%);
       border:1px solid var(--line); border-radius:16px;
       padding:16px 18px 14px; box-shadow:var(--shadow);
     }
     [data-testid="stMetric"]::before{
       content:""; position:absolute; left:0; top:0; width:100%; height:3px;
-      background:linear-gradient(90deg,#5B7CFA,#7C6BF5 55%,#FB7299);
+      background:linear-gradient(90deg,#EC6A9C,#F58AB8 50%,#9B6BE8);
     }
     [data-testid="stMetricLabel"] p{color:var(--ink-soft); font-size:.82rem; font-weight:600;}
     [data-testid="stMetricValue"]{
       font-weight:800; font-size:1.44rem; line-height:1.3;
-      background:linear-gradient(90deg,#2B3A8F,#5B7CFA 60%,#FB7299);
+      background:linear-gradient(90deg,#9E2A63,#EC6A9C 58%,#9B6BE8);
       -webkit-background-clip:text; -webkit-text-fill-color:transparent;
     }
 
     /* 胶囊页签（Streamlit 1.66 的页签是 div[data-testid="stTab"]，不是 baseweb button） */
     [data-testid="stTabs"] [role="tablist"]{
       gap:6px; flex-wrap:wrap;
-      background:rgba(255,255,255,.82); padding:6px; border-radius:14px;
+      background:rgba(255,255,255,.86); padding:6px; border-radius:14px;
       border:1px solid var(--line); border-bottom:1px solid var(--line) !important;
-      box-shadow:0 3px 16px rgba(66,86,160,.06);
+      box-shadow:0 3px 16px rgba(180,60,110,.07);
     }
     [data-testid="stTab"]{
       height:38px; border-radius:10px; padding:0 15px !important;
@@ -144,10 +164,10 @@ st.markdown(
     }
     [data-testid="stTab"]::after{display:none !important;}
     [data-testid="stTab"] p{font-weight:600; font-size:.92rem;}
-    [data-testid="stTab"]:hover{background:rgba(91,124,250,.08);}
+    [data-testid="stTab"]:hover{background:rgba(236,106,156,.09);}
     [data-testid="stTab"][aria-selected="true"]{
-      background:linear-gradient(135deg,#4E6BE0,#7C6BF5 55%,#FB7299);
-      box-shadow:0 4px 14px rgba(91,124,250,.32);
+      background:linear-gradient(135deg,#D94C86,#EC6A9C 52%,#A66BEA);
+      box-shadow:0 4px 14px rgba(236,106,156,.38);
     }
     [data-testid="stTab"][aria-selected="true"] p,
     [data-testid="stTab"][aria-selected="true"] span,
@@ -168,21 +188,26 @@ st.markdown(
     /* 提示框 */
     [data-testid="stAlert"]{
       border-radius:14px; border:none; padding:14px 18px;
-      box-shadow:0 3px 16px rgba(66,86,160,.07);
+      box-shadow:0 3px 16px rgba(180,60,110,.08);
     }
 
     /* 折叠面板 */
     [data-testid="stExpander"]{
       border:1px solid var(--line) !important; border-radius:14px !important;
-      background:#fff; box-shadow:0 3px 16px rgba(66,86,160,.05); overflow:hidden;
+      background:#fff; box-shadow:0 3px 16px rgba(180,60,110,.06); overflow:hidden;
     }
 
     /* 侧边栏 */
     [data-testid="stSidebar"]{
-      background:linear-gradient(180deg,#FFFFFF 0%,#F5F8FF 58%,#FDF7FB 100%);
+      background:linear-gradient(180deg,#FFFFFF 0%,#FFF6FA 55%,#F8F3FF 100%);
       border-right:1px solid var(--line);
     }
     [data-testid="stSidebar"] h2{font-size:1.05rem;}
+    .side-chara{
+      display:block; width:100%; max-width:178px; margin:16px auto 4px;
+      filter:drop-shadow(0 8px 16px rgba(180,60,110,.20));
+      animation:floaty 6.5s ease-in-out infinite;
+    }
 
     /* 按钮 */
     .stButton > button, .stDownloadButton > button{
@@ -190,15 +215,21 @@ st.markdown(
       transition:all .16s ease;
     }
     .stButton > button:hover{
-      border-color:rgba(91,124,250,.45); box-shadow:0 4px 14px rgba(91,124,250,.18);
+      border-color:rgba(236,106,156,.48); box-shadow:0 4px 14px rgba(236,106,156,.22);
       transform:translateY(-1px);
     }
 
     /* 滚动条 */
     ::-webkit-scrollbar{width:9px; height:9px;}
-    ::-webkit-scrollbar-thumb{background:rgba(91,124,250,.28); border-radius:8px;}
-    ::-webkit-scrollbar-thumb:hover{background:rgba(91,124,250,.45);}
+    ::-webkit-scrollbar-thumb{background:rgba(236,106,156,.30); border-radius:8px;}
+    ::-webkit-scrollbar-thumb:hover{background:rgba(236,106,156,.48);}
     ::-webkit-scrollbar-track{background:transparent;}
+
+    /* 窄屏隐藏角色，避免压住文字 */
+    @media (max-width:1280px){
+      .hero{padding-right:30px;}
+      .hero-chara{display:none;}
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -476,7 +507,7 @@ NON_ANIME_BRAND_PATTERN = (
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
 # 图表展示用的平台顺序（与数据里的「平台」取值一致）
 PLATFORM_ORDER = ["淘宝", "天猫", "B站会员购", "日本官方"]
-COLOR_ACTUAL, COLOR_FORECAST = "#4C78A8", "#A8C5E2"
+COLOR_ACTUAL, COLOR_FORECAST = "#D65C90", "#F2C2D6"
 
 
 def _lower(text: str) -> str:
@@ -1299,6 +1330,11 @@ with st.sidebar:
             "- 价格单位为元/件，销量单位为件，统计对象为样本内商品，不外推总体。"
         )
 
+    st.markdown(
+        '<img class="side-chara" src="/app/static/chara_sit.png" alt="">',
+        unsafe_allow_html=True,
+    )
+
 mask = (
     df_all["品类"].isin(sel_cats)
     & df_all["IP来源"].isin(sel_src)
@@ -1323,6 +1359,7 @@ st.markdown(
         <span>平台 {int(df_all['平台'].nunique()) if '平台' in df_all.columns else 0} 个</span>
         <span>2024—2029E 市场规模</span>
       </div>
+      <img class="hero-chara" src="/app/static/chara_stand.png" alt="">
     </div>
     <p style="margin:-6px 0 14px; font-size:12.5px; color:#77809A;">
       题目：动漫谷子经济行业调研——基于公开报告与电商数据的市场大盘与品类结构分析
@@ -1421,7 +1458,7 @@ with tab1:
                 name="增速（%，右轴）",
                 mode="lines+markers+text",
                 yaxis="y2",
-                line=dict(color="#E45756", width=2),
+                line=dict(color="#7C5CB0", width=2),
                 text=[f"{v:.1f}%" for v in GUZI_MARKET["增速_%"]],
                 textposition="top center",
             )
@@ -1455,7 +1492,7 @@ with tab1:
             markers=True,
             title=f"2016—2023 规模变化（CAGR {DERIVED_CAGR:.1%}）",
         )
-        fig2.update_traces(line=dict(color="#54A24B", width=3), marker=dict(size=10))
+        fig2.update_traces(line=dict(color="#9B6BE8", width=3), marker=dict(size=10))
         fig2.update_layout(
             yaxis_title="规模（亿元）",
             xaxis=dict(dtick=1, type="category"),
@@ -1532,7 +1569,7 @@ with tab1:
                     texttemplate="%{value:,.0f} 万人",
                     textinfo="text+percent initial",
                     marker=dict(color=["#C6DBEF", "#9ECAE1", "#6BAED6", "#2171B5"]),
-                    connector=dict(line=dict(color="#9ECAE1", width=1)),
+                    connector=dict(line=dict(color="#F3CADC", width=1)),
                 )
             )
             _f.update_layout(
@@ -2255,7 +2292,7 @@ with tab_bili:
                     barmode="group",
                     text="热度指数",
                     title="分品类热度结构对照（各平台内归一化，最高=100）",
-                    color_discrete_sequence=[COLOR_ACTUAL, "#7B9FD1", "#FB7299"],
+                    color_discrete_sequence=[COLOR_ACTUAL, "#8FA8C8", "#FB7299"],
                 )
                 fig_h.update_traces(texttemplate="%{text:.0f}", textposition="outside")
                 fig_h.update_layout(
@@ -2357,7 +2394,7 @@ with tab_bili:
                     barmode="group",
                     text="中位价",
                     title="同品类价格中位数：第三方（淘宝/天猫） vs B站官方",
-                    color_discrete_sequence=[COLOR_ACTUAL, "#FB7299"],
+                    color_discrete_sequence=["#8FA8C8", "#FB7299"],
                 )
                 fig.update_traces(texttemplate="%{text:.0f}", textposition="outside")
                 fig.update_layout(
