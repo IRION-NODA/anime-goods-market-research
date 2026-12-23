@@ -1896,17 +1896,31 @@ with tab4:
             st.plotly_chart(fig, width="stretch")
 
         with c2:
-            fig = px.box(
-                gg, x="平台", y="价格", color="IP来源",
-                color_discrete_map=IP_COLORS, points=False,
-                title="各平台内 价格分布（箱线图，元）",
+            comp = (
+                f["IP来源"].astype(str).value_counts().rename_axis("IP来源").reset_index(name="商品数")
             )
-            fig.update_layout(
-                xaxis=dict(type="category", title="", categoryorder="array", categoryarray=_order),
-                yaxis=dict(type="log", title="价格（元，对数轴）"), legend_title="",
-                boxmode="group", margin=dict(t=60),
+            fig = px.pie(
+                comp, names="IP来源", values="商品数", hole=0.45,
+                title="IP 来源构成（商品数口径）",
+                color="IP来源",
+                color_discrete_map={**IP_COLORS, "其他IP": "#9AA5B1", "未知": "#C9D2DC"},
             )
+            fig.update_traces(textinfo="label+percent")
+            fig.update_layout(margin=dict(t=60))
             st.plotly_chart(fig, width="stretch")
+            st.caption("圆环按**商品数**统计（不按成交额）：成交额受品类结构与单条爆款影响大，商品数更能反映供给端构成。")
+
+        fig = px.box(
+            gg, x="平台", y="价格", color="IP来源",
+            color_discrete_map=IP_COLORS, points=False,
+            title="各平台内 价格分布（箱线图，对数轴，元）",
+        )
+        fig.update_layout(
+            xaxis=dict(type="category", title="", categoryorder="array", categoryarray=_order),
+            yaxis=dict(type="log", title="价格（元，对数轴）"), legend_title="",
+            boxmode="group", margin=dict(t=60),
+        )
+        st.plotly_chart(fig, width="stretch")
 
         st.dataframe(
             plat[["平台", "IP来源", "商品数", "均价_元", "中位价_元", "P25", "P75"]].round(1),
