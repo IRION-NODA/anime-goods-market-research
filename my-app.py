@@ -1485,7 +1485,7 @@ QuestMobile 监测显示，泛二次元活跃用户 3.51 亿、核心二次元 0
 # M2 品类结构
 # ----------------------------------------------------------------------------
 with tab2:
-    st.markdown("#### 品类结构：为什么「吧唧」占据主导")
+    st.markdown("#### 品类结构：各品类的销量与成交额分布")
     mode = st.radio(
         "统计口径",
         [
@@ -1552,16 +1552,31 @@ with tab2:
 
         if not struct.empty:
             top = struct.iloc[0]
-            second = struct.iloc[1] if len(struct) > 1 else None
-            second_txt = (
-                f"，其次为「{second['品类']}」（销量占比 {second['销量占比_%']:.1f}%）"
-                if second is not None
-                else ""
-            )
+            top_rev = struct.sort_values("成交额占比_%", ascending=False).iloc[0]
+            same_lead = str(top["品类"]) == str(top_rev["品类"])
+            if same_lead:
+                _gap = float(top_rev["成交额占比_%"]) - float(top["销量占比_%"])
+                if _gap > 3:
+                    _rel = f"成交额占比比销量占比高 {_gap:.1f} 个百分点，说明该品类单价高于样本整体水平"
+                elif _gap < -3:
+                    _rel = f"成交额占比比销量占比低 {abs(_gap):.1f} 个百分点，说明该品类单价低于样本整体水平"
+                else:
+                    _rel = "两个占比接近，说明该品类单价与样本整体水平相近"
+                lead_txt = (
+                    f"销量占比与成交额占比最高的品类相同（均为「{top['品类']}」，"
+                    f"销量 {top['销量占比_%']:.1f}%、成交额 {top['成交额占比_%']:.1f}%），{_rel}。"
+                )
+            else:
+                lead_txt = (
+                    f"销量占比最高的是「{top['品类']}」（{top['销量占比_%']:.1f}%），"
+                    f"成交额占比最高的是「{top_rev['品类']}」（{top_rev['成交额占比_%']:.1f}%），"
+                    "两者不一致，说明单价差异对成交额结构的贡献较大。"
+                )
+            _n_cats = struct["品类"].nunique()
             st.info(
-                f"**M2 结论**：样本内「{top['品类']}」以销量占比 {top['销量占比_%']:.1f}%、"
-                f"成交额占比 {top['成交额占比_%']:.1f}% 居首{second_txt}；"
-                "低价高频、格位丰富的徽章类更容易形成套装与复购。占比为当前筛选样本内结构，不外推总体。",
+                f"**M2 结论**：当前筛选样本共 {len(f):,} 条、{_n_cats} 个品类，分布如下表。"
+                f"{lead_txt}"
+                "以上均为样本内相对结构，不外推总体。",
                 icon="📌",
             )
 
@@ -1591,7 +1606,7 @@ with tab2:
             fig.update_layout(showlegend=False, yaxis_title="占比（%）", xaxis_title="")
             st.plotly_chart(fig, width="stretch")
 
-        st.markdown("**两套口径的差异（正说明需要统一、可复现的口径）**")
+        st.markdown("**两套报告口径的品类占比差异**")
         cmp_df = pd.DataFrame(
             {
                 "口径": ["闲鱼 2025Q1（成交额）", "戴俊骋 2025（人民论坛）"],
