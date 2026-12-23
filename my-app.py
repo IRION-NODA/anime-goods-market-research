@@ -493,8 +493,8 @@ with st.sidebar:
     st.write(data_source_note)
     with st.expander("口径说明"):
         st.markdown(
-            "- **M1 市场大盘**采用公开报告口径（艾媒咨询、前瞻产业研究院），为宏观年度数据，"
-            "不随商品筛选条件变化，图表内已标注口径来源。\n"
+            "- **页面顶部 KPI 与 M1 市场大盘**采用公开报告口径（艾媒咨询、前瞻产业研究院、闲鱼），"
+            "为宏观年度数据，不随商品筛选条件变化，图表内已标注口径来源。\n"
             "- **M2—M4** 默认采用当前筛选后的商品样本口径，页面同步显示样本量。\n"
             "- 价格单位为元/件，销量单位为件，统计对象为样本内商品，不外推总体。"
         )
@@ -525,12 +525,50 @@ f["成交额"] = f["价格"] * f["销量"]
 turnover = f["成交额"].sum()
 domestic_turnover = f.loc[f["IP来源"] == "国谷", "成交额"].sum()
 
+# 顶部 KPI 采用公开报告口径（宏观年度数据），不随商品筛选变化
+_cagr_2629 = (
+    (GUZI_MARKET.loc[GUZI_MARKET["年份"] == "2029E", "规模_亿元"].iloc[0]
+     / GUZI_MARKET.loc[GUZI_MARKET["年份"] == "2026E", "规模_亿元"].iloc[0]) ** (1 / 3) - 1
+)
 k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("样本商品数", f"{len(f):,} 条", f"占全样本 {len(f) / len(df_all):.0%}", delta_color="off")
-k2.metric("平均价格", f"{f['价格'].mean():,.1f} 元")
-k3.metric("价格中位数", f"{f['价格'].median():,.1f} 元")
-k4.metric("样本成交额", f"{turnover / 10000:,.1f} 万元")
-k5.metric("国谷成交额占比", f"{domestic_turnover / turnover:.1%}" if turnover else "—")
+k1.metric(
+    "2024 谷子经济规模",
+    f"{GUZI_MARKET.loc[0, '规模_亿元']:,} 亿元",
+    f"同比 +{GUZI_MARKET.loc[0, '增速_%']:.1f}%",
+)
+k2.metric(
+    "2025 市场规模",
+    f"{GUZI_MARKET.loc[1, '规模_亿元']:,} 亿元",
+    f"同比 +{GUZI_MARKET.loc[1, '增速_%']:.1f}%",
+)
+k3.metric(
+    "2029E 规模（预测）",
+    f"{GUZI_MARKET.loc[3, '规模_亿元']:,} 亿元",
+    f"2026—2029E CAGR {_cagr_2629:.1%}",
+    delta_color="off",
+)
+k4.metric(
+    "二次元周边 2016→2023",
+    f"{DERIVED_MARKET['规模_亿元'].iloc[0]} → {DERIVED_MARKET['规模_亿元'].iloc[1]:,} 亿元",
+    f"CAGR {DERIVED_CAGR:.1%}",
+    delta_color="off",
+)
+k5.metric(
+    "2025Q1 国谷 / 日谷交易额",
+    "1.2 倍",
+    "国风题材销量 +167%",
+)
+st.caption(
+    "以上为公开报告口径的行业宏观数据，不随下方筛选条件变化。"
+    "来源：艾媒咨询（2024、2026）、前瞻产业研究院（转引自戴俊骋，2025）、闲鱼（2025）。"
+)
+st.caption(
+    f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）· 均价 {f['价格'].mean():,.1f} 元 · "
+    f"中位价 {f['价格'].median():,.1f} 元 · 样本成交额 {turnover / 10000:,.1f} 万元 · "
+    f"国谷成交额占比 {domestic_turnover / turnover:.1%}"
+    if turnover
+    else f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）"
+)
 
 tab1, tab2, tab3, tab4, tab_bili, tab5 = st.tabs(
     ["M1 市场大盘", "M2 品类结构", "M3 价格分布", "M4 格局对比", "B站官方渠道", "数据与口径"]
