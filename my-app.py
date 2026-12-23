@@ -22,6 +22,8 @@
 运行：streamlit run my-app.py
 """
 
+import json
+import os
 import re
 from pathlib import Path
 
@@ -29,6 +31,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 
 # ----------------------------------------------------------------------------
@@ -403,6 +406,310 @@ def load_bili() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+# ----------------------------------------------------------------------------
+# 问价助手：单品级检索 + 跨平台价格对照（供 LLM 工具调用；无 Key 时降级为纯检索）
+# ----------------------------------------------------------------------------
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_MODEL = "deepseek-chat"
+
+# 问句里的无信息词，抽取检索词前先剔除
+_QUERY_NOISE = [
+    "多少钱", "大概多少", "大概", "价格", "价位", "价钱", "报价", "贵不贵", "便宜", "多少",
+    "请问", "问一下", "一个", "现在", "市场", "行情", "元左右", "元", "块", "左右", "一般",
+]
+_SPLIT_RE = re.compile(r"[\s,，、/|;；:：!！?？。.~～]+")
+_CATEGORY_WORDS = [
+    "吧唧", "徽章", "纸制品", "色纸", "拍立得", "明信片", "透卡", "相卡", "镭射票",
+    "亚克力", "立牌", "挂件", "卡牌", "毛绒", "玩偶", "手办", "谷子", "周边",
+]
+
+
+def _query_tokens(query: str) -> list[str]:
+    """把自然语言问句切成检索词，去掉价格问法与标点。"""
+    q = str(query or "")
+    for w in _QUERY_NOISE:
+        q = q.replace(w, " ")
+    toks = [t.strip() for t in _SPLIT_RE.split(q) if t.strip()]
+    return [t for t in toks if len(t) >= 2]
+
+
+def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
+    """拼接淘宝/天猫主样本与 B 站官方渠道，形成单品比价池（保留平台与热度口径）。"""
+    frames = []
+
+    if main_df is not None and not main_df.empty:
+        t = main_df.copy()
+        if "平台" not in t.columns:
+            t["平台"] = "淘宝"
+        t["热度"] = t["销量"] if "销量" in t.columns else np.nan
+        t["热度口径"] = "人付款"
+        frames.append(t)
+
+    bili = load_bili()
+    if not bili.empty:
+        b = bili.copy()
+        b["平台"] = "哔哩哔哩会员购"
+        b["热度"] = b["想要人数"] if "想要人数" in b.columns else np.nan
+        b["热度口径"] = "人想要"
+        frames.append(b)
+
+    if not frames:
+        return pd.DataFrame()
+
+    cols = ["商品名称", "品类", "IP来源", "平台", "价格", "热度", "热度口径", "采集日期", "链接"]
+    pool = pd.concat([f[[c for c in cols if c in f.columns]] for f in frames], ignore_index=True)
+    for c in cols:
+        if c not in pool.columns:
+            pool[c] = np.nan
+    pool["价格"] = pd.to_numeric(pool["价格"], errors="coerce")
+    pool["热度"] = pd.to_numeric(pool["热度"], errors="coerce")
+    return pool.dropna(subset=["价格"])[cols].reset_index(drop=True)
+
+
+def search_goods(
+    pool: pd.DataFrame,
+    keyword: str,
+    category: str = "",
+    ip_source: str = "",
+    platform: str = "",
+    top_n: int = 20,
+) -> pd.DataFrame:
+    """按关键词对商品名做加权命中打分（IP/款式词权重高于品类词），返回候选明细。"""
+    if pool is None or pool.empty:
+        return pd.DataFrame()
+
+    df = pool.copy()
+    if category:
+        df = df[df["品类"].astype(str).str.contains(str(category), case=False, na=False)]
+    if ip_source:
+        df = df[df["IP来源"].astype(str).str.contains(str(ip_source), case=False, na=False)]
+    if platform:
+        df = df[df["平台"].astype(str).str.contains(str(platform), case=False, na=False)]
+    if df.empty:
+        return df
+
+    tokens = _query_tokens(keyword)
+    # 问句里出现了品类词（吧唧/立牌/手办…）就先把范围收敛到该品类，避免混入周边品类拉偏价格
+    cat_hits = [t for t in tokens if any(cw in t for cw in _CATEGORY_WORDS)]
+    if cat_hits and not category:
+        narrowed = df[df["品类"].astype(str).apply(lambda s: any(k in s for k in cat_hits))]
+        if not narrowed.empty:
+            df = narrowed
+
+    if tokens:
+        names = df["商品名称"].astype(str)
+        score = pd.Series(0.0, index=df.index)
+        weight_total = 0.0
+        for tok in tokens:
+            weight = 1.0 if any(cw in tok for cw in _CATEGORY_WORDS) else 2.0
+            weight_total += weight
+            score = score + names.str.contains(re.escape(tok), case=False, na=False) * weight
+        df = df.assign(_score=(score / max(weight_total, 1e-9)).round(3))
+        df = df[df["_score"] > 0]
+        if df.empty:
+            return df
+        df = df.sort_values(["_score", "热度"], ascending=[False, False])
+    else:
+        df = df.sort_values("热度", ascending=False)
+
+    return df.head(int(top_n)).reset_index(drop=True)
+
+
+def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
+    """按平台汇总同一关键词下的价格分布，作为 LLM 制表的依据。"""
+    rows = search_goods(pool, keyword, top_n=top_n)
+    if rows.empty:
+        return {"keyword": keyword, "matched": 0, "platforms": {}, "items": []}
+
+    out = {}
+    for plat, grp in rows.groupby("平台"):
+        q = grp["价格"]
+        out[str(plat)] = {
+            "样本数": int(len(grp)),
+            "中位价": round(float(q.median()), 2),
+            "P25": round(float(q.quantile(0.25)), 2),
+            "P75": round(float(q.quantile(0.75)), 2),
+            "最低": round(float(q.min()), 2),
+            "最高": round(float(q.max()), 2),
+            "热度口径": str(grp["热度口径"].iloc[0]),
+            "累计热度": int(np.nansum(grp["热度"])) if grp["热度"].notna().any() else None,
+            "采集日期": sorted({str(v) for v in grp["采集日期"].dropna().unique()})[:3],
+        }
+
+    items = [
+        {
+            "商品名称": str(r["商品名称"])[:60],
+            "平台": str(r["平台"]),
+            "品类": str(r["品类"]),
+            "IP来源": str(r["IP来源"]),
+            "价格": round(float(r["价格"]), 2),
+            "热度": None if pd.isna(r["热度"]) else int(r["热度"]),
+            "热度口径": str(r["热度口径"]),
+        }
+        for _, r in rows.head(12).iterrows()
+    ]
+    return {"keyword": keyword, "matched": int(len(rows)), "platforms": out, "items": items}
+
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_goods",
+            "description": "在已采集的谷子商品库里按关键词检索单品，返回名称/平台/价格/热度明细。"
+                           "关键词支持 IP 名、角色名、款式名、品类名。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "检索词，如「初音 雪未来 吧唧」"},
+                    "category": {"type": "string", "description": "可选，品类过滤，如「吧唧（徽章）」"},
+                    "ip_source": {"type": "string", "description": "可选，IP 来源过滤，取「国谷」或「日谷」"},
+                    "top_n": {"type": "integer", "description": "返回条数，默认 20，最大 50"},
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "price_compare",
+            "description": "对同一关键词在各平台的价格做汇总统计（中位价、四分位、样本数、采集日期），"
+                           "用于回答「各平台价格对比」。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "检索词"},
+                    "top_n": {"type": "integer", "description": "参与统计的候选条数，默认 40"},
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
+]
+
+SYSTEM_PROMPT = """你是「动漫谷子价格助手」，服务于一个高校课程的数据看板。用户会问具体谷子（动漫周边）的价格，你要给出各平台对比。
+
+严格遵守以下规则：
+1. 必须先调用 search_goods 或 price_compare 工具检索，再回答。禁止凭记忆编造采集数据中的价格。
+2. 涉及采集数据的每个价格，都要标注平台名、样本数、采集日期，例如「淘宝第三方 12 条，中位 26 元，采集 2025-12-20」。
+3. 平台口径必须讲清：淘宝/天猫是第三方店铺成交口径（价格 + 人付款）；B站会员购是官方自营与授权渠道（官方定价 + 人想要，无成交数据）；闲鱼没有单品级采集数据，只能引用官方报告的品类口径。
+4. 若允许你补充采集数据之外的行业常识，必须显式标注「行业常识（非本项目采集数据）」，不得与采集数据混为一谈。
+5. 检索不到就直说「当前样本库里没有该商品」，并给出最接近的检索结果或建议换关键词，不要编造。
+6. 回答用中文，结构清晰：先给结论区间，再分平台列数据，最后一句提示数据为采集快照、非实时报价。控制在 300 字以内。"""
+
+
+def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
+    """执行 LLM 请求的工具调用，返回 JSON 字符串。"""
+    try:
+        if name == "search_goods":
+            rows = search_goods(
+                pool,
+                keyword=args.get("keyword", ""),
+                category=args.get("category", ""),
+                ip_source=args.get("ip_source", ""),
+                top_n=min(int(args.get("top_n", 20) or 20), 50),
+            )
+            payload = {
+                "matched": int(len(rows)),
+                "items": [
+                    {
+                        "商品名称": str(r["商品名称"])[:60],
+                        "平台": str(r["平台"]),
+                        "品类": str(r["品类"]),
+                        "IP来源": str(r["IP来源"]),
+                        "价格": round(float(r["价格"]), 2),
+                        "热度": None if pd.isna(r["热度"]) else int(r["热度"]),
+                        "热度口径": str(r["热度口径"]),
+                        "采集日期": str(r["采集日期"]) if pd.notna(r["采集日期"]) else "",
+                    }
+                    for _, r in rows.iterrows()
+                ],
+            }
+            return json.dumps(payload, ensure_ascii=False)
+        if name == "price_compare":
+            return json.dumps(
+                price_compare(pool, args.get("keyword", ""), top_n=min(int(args.get("top_n", 40) or 40), 60)),
+                ensure_ascii=False,
+            )
+        return json.dumps({"error": f"未知工具 {name}"}, ensure_ascii=False)
+    except Exception as exc:  # 工具异常回传给模型，避免整轮崩溃
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+
+
+def llm_answer(pool: pd.DataFrame, history: list[dict], question: str, api_key: str, max_rounds: int = 4) -> str:
+    """调用 DeepSeek（OpenAI 兼容协议），带 function calling，最多 4 轮工具往返。"""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages += [{"role": m["role"], "content": m["content"]} for m in history[-6:]]
+    messages.append({"role": "user", "content": question})
+
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    for _ in range(max_rounds):
+        resp = requests.post(
+            DEEPSEEK_URL,
+            headers=headers,
+            json={
+                "model": DEEPSEEK_MODEL,
+                "messages": messages,
+                "tools": TOOL_SCHEMAS,
+                "temperature": 0.2,
+                "max_tokens": 1200,
+            },
+            timeout=90,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"接口返回 {resp.status_code}：{resp.text[:200]}")
+        msg = resp.json()["choices"][0]["message"]
+
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return (msg.get("content") or "").strip()
+
+        messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function", {})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id", ""),
+                    "content": _run_tool(pool, fn.get("name", ""), args),
+                }
+            )
+    return "抱歉，本次检索轮次过多仍未收敛，请把问题问得更具体一些（例如指出 IP、角色或品类）。"
+
+
+def retrieval_answer(pool: pd.DataFrame, question: str) -> str:
+    """无 API Key 时的降级回答：直接给检索明细与平台汇总。"""
+    rows = search_goods(pool, question, top_n=20)
+    if rows.empty:
+        return (
+            f"样本库里没有匹配「{question}」的商品。可换成更短的词再试，例如只写 IP 名（初音）或品类（吧唧）。"
+        )
+
+    summary = price_compare(pool, question)
+    lines = [f"**检索到 {summary['matched']} 条相关商品**（采集快照价，非实时报价）", ""]
+    lines.append("| 平台 | 样本数 | 中位价 | P25 | P75 | 区间 | 热度 |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for plat, s in summary["platforms"].items():
+        heat = f"{s['累计热度']:,} {s['热度口径']}" if s.get("累计热度") else "—"
+        lines.append(
+            f"| {plat} | {s['样本数']} | {s['中位价']} | {s['P25']} | {s['P75']} | "
+            f"{s['最低']}–{s['最高']} 元 | {heat} |"
+        )
+    lines.append("")
+    lines.append("**明细节选**")
+    for _, r in rows.head(8).iterrows():
+        heat = "" if pd.isna(r["热度"]) else f"，{int(r['热度'])} {r['热度口径']}"
+        lines.append(f"- {r['平台']}｜{str(r['商品名称'])[:40]}｜{r['价格']:.1f} 元{heat}")
+    lines.append("")
+    lines.append("> 闲鱼无单品级采集数据，仅能引用官方报告的品类口径，不参与单品比价。")
+    return "\n".join(lines)
+
+
 @st.cache_data(show_spinner=False)
 def structure_by(df: pd.DataFrame, key: str) -> pd.DataFrame:
     """按指定维度汇总商品数、销量、成交额及占比，并按销量占比降序排列。"""
@@ -570,8 +877,16 @@ st.caption(
     else f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）"
 )
 
-tab1, tab2, tab3, tab4, tab_bili, tab5 = st.tabs(
-    ["M1 市场大盘", "M2 品类结构", "M3 价格分布", "M4 格局对比", "B站官方渠道", "数据与口径"]
+tab1, tab2, tab3, tab4, tab_bili, tab_chat, tab5 = st.tabs(
+    [
+        "M1 市场大盘",
+        "M2 品类结构",
+        "M3 价格分布",
+        "M4 格局对比",
+        "B站官方渠道",
+        "问价助手",
+        "数据与口径",
+    ]
 )
 
 # ----------------------------------------------------------------------------
@@ -1174,6 +1489,74 @@ with tab_bili:
         )
 
 # ----------------------------------------------------------------------------
+# 问价助手（LLM 工具调用；无 API Key 时降级为纯检索）
+# ----------------------------------------------------------------------------
+with tab_chat:
+    st.markdown("#### 问价助手：具体谷子的跨平台价格对照")
+    st.caption(
+        "在已采集的商品库里检索单品并汇总各平台价格。数据为采集快照、非实时报价；"
+        "淘宝/天猫为第三方成交口径，B站会员购为官方定价口径，闲鱼无单品级数据。"
+    )
+
+    if "chat_msgs" not in st.session_state:
+        st.session_state["chat_msgs"] = []
+    if "price_pool" not in st.session_state:
+        st.session_state["price_pool"] = build_price_pool(df_all)
+    chat_pool = st.session_state["price_pool"]
+
+    with st.expander("模型设置", expanded=False):
+        api_key = st.text_input(
+            "DeepSeek API Key",
+            value=os.getenv("DEEPSEEK_API_KEY", ""),
+            type="password",
+            key="ds_api_key",
+            help="仅存在本次会话，不写入文件。留空则使用纯检索模式（关键词搜索 + 平台汇总表）。",
+        )
+        st.caption(
+            f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。"
+            "填入 Key 后由模型先调用检索工具、再组织回答；留空则直接返回检索结果表。"
+        )
+
+    ex_cols = st.columns(3)
+    for _i, _ex in enumerate(["初音未来 雪未来 吧唧", "文豪野犬 吧唧", "手办 价格区间"]):
+        if ex_cols[_i].button(_ex, key=f"ex_q_{_i}", width="stretch"):
+            st.session_state["pending_q"] = _ex
+
+    if st.session_state["chat_msgs"]:
+        if st.button("清空对话", type="secondary"):
+            st.session_state["chat_msgs"] = []
+            st.rerun()
+
+    for _m in st.session_state["chat_msgs"]:
+        with st.chat_message(_m["role"]):
+            st.markdown(_m["content"])
+
+    typed = st.chat_input("问一个具体谷子，例如：初音雪未来吧唧多少钱")
+    question = typed or st.session_state.pop("pending_q", None)
+
+    if question:
+        st.session_state["chat_msgs"].append({"role": "user", "content": question})
+        with st.chat_message("user"):
+            st.markdown(question)
+
+        with st.chat_message("assistant"):
+            if api_key:
+                try:
+                    with st.spinner("正在检索商品库并组织回答…"):
+                        answer = llm_answer(
+                            chat_pool, st.session_state["chat_msgs"][:-1], question, api_key
+                        )
+                except Exception as exc:
+                    st.warning(f"模型调用失败：{exc}")
+                    st.caption("已自动改用纯检索结果，数据口径不受影响。")
+                    answer = retrieval_answer(chat_pool, question)
+            else:
+                answer = retrieval_answer(chat_pool, question)
+            st.markdown(answer)
+
+        st.session_state["chat_msgs"].append({"role": "assistant", "content": answer})
+
+# ----------------------------------------------------------------------------
 # M5 数据与口径（筛选联动结果、导出、字段字典、评估指标）
 # ----------------------------------------------------------------------------
 with tab5:
@@ -1213,6 +1596,15 @@ with tab5:
         "5. 原始文件 raw_goods.csv 与清洗文件 clean_goods.csv 分别保存，清洗不覆盖原始记录；raw 更新后看板自动重新清洗。\n"
         "6. B 站会员购数据单独存放于 bili_goods.csv，仅有官方定价与「想要人数」，不产出销量，"
         "仅用于「B站官方渠道」页的价格与热度参照，不与主样本合并。"
+    )
+
+    st.markdown("**问价助手口径**")
+    st.markdown(
+        "- 检索池由淘宝/天猫主样本与 B 站会员购官方渠道合并而成，单品检索不做跨口径加权："
+        "同一条商品只按所属平台统计，回答时分别标注。\n"
+        "- 价格为**采集快照价**，页面与回答均带采集日期，不是实时报价；采集日之后的价格变动不在覆盖范围内。\n"
+        "- 回答中的「行业常识（非本项目采集数据）」为模型补充内容，不得当作本项目采集结果引用。\n"
+        "- 闲鱼无单品级采集数据，只能引用《2025闲鱼谷子趋势报告》的品类口径，不参与单品比价。"
     )
 
     st.markdown("**当前筛选结果与导出**")
