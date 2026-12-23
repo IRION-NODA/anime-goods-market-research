@@ -218,6 +218,9 @@ DOMESTIC_IPS: list[str] = [
     "雀魂", "小潮院长", "小潮team", "弟伍人咯", "泡泡玛特", "labubu",
     "拉布布", "dimoo", "skullpanda", "bilibili", "哔哩哔哩", "幻星集",
     "交错战线", "三角洲行动", "放学等我", "猫耳fm", "猛兽派对", "partyanimals",
+    # 第四批：淘宝未知逐条核对（网文/国漫/国游）
+    "将门毒后", "三体", "剑网三", "剑侠情缘", "杀破狼", "云深不知梦", "红小豆",
+    "奇喵君", "哈小浪", "叶罗丽", "阅文",
 ]
 
 # 进口（日谷）IP 名单（子串匹配）
@@ -277,6 +280,8 @@ IMPORT_IPS: list[str] = [
     "偶像活动", "废渊战鬼", "记忆管理局", "来自深渊", "与你相恋",
     "炼金工房", "莱莎", "nachoneko", "甘城", "重音", "teto", "刃牙",
     "角落生物", "sumikko", "主播女孩", "我们不可能成为恋人",
+    # 第四批：淘宝未知逐条核对（日系与游戏 IP）
+    "全职猎人", "西索", "超级赛亚人", "水伊布", "伊布", "山田",
 ]
 
 # 非国非日的其他 IP（美漫、韩游、海外潮玩等）：单列，避免污染国谷/日谷价格
@@ -287,7 +292,8 @@ OVERSEAS_IPS: list[str] = [
     "我独自升级", "solo leveling", "米塔", "miside", "小马宝莉",
     "my little pony", "海绵宝宝", "变形金刚", "迪士尼", "disney",
     "线条小狗", "riize", "五月天", "暹罗猫小豆泥", "奇异贤伴",
-    "神奇数字马戏团", "sally face", "pingu",
+    "神奇数字马戏团", "sally face", "pingu", "空洞骑士", "赛博朋克",
+    "deepseek", "周深", "波兰球",
 ]
 
 # 非谷子商品：用「谷子/吧唧」等关键词搜出来的收纳、痛包、服饰、宠物用品、耗材等杂货。
@@ -299,6 +305,13 @@ NON_GOODS_PATTERN = (
     "|自封袋|密封袋|保护袋|开窗袋|包装袋|谷美架"
     "|围巾|手套|毛毯|盖毯|靠枕|坐垫|猫窝|宠物"
     "|车模|合金模型|雨伞|空白|签绘板|签名板|马克笔|画纸|卡纸"
+)
+
+# 品牌自营周边（潮玩/餐饮/药企吉祥物等）：有品牌授权但不是动漫 IP 谷子，
+# 单价与销量量级都远高于谷子（如名创优品盲盒单条成交额可达百万），留在样本里会扭曲结构，直接剔除。
+NON_ANIME_BRAND_PATTERN = (
+    "名创优品|miniso|哈药|蜜雪冰城|雪王|泡泡玛特|labubu|拉布布|dimoo|skullpanda"
+    "|野兽派|星巴克|瑞幸|麦当劳|肯德基|三丽鸥杂货"
 )
 
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
@@ -335,8 +348,11 @@ def classify_ip(title: str) -> str:
 
 
 def is_non_goods(names) -> pd.Series:
-    """标记非谷子商品（收纳/痛包/服饰/耗材等），用于清洗时剔除。"""
-    return names.astype(str).str.contains(NON_GOODS_PATTERN, regex=True, na=False)
+    """标记非谷子商品（收纳/痛包/服饰/耗材/品牌潮玩自营等），用于清洗时剔除。"""
+    s = names.astype(str)
+    return s.str.contains(NON_GOODS_PATTERN, regex=True, na=False) | s.str.contains(
+        NON_ANIME_BRAND_PATTERN, regex=True, na=False
+    )
 
 
 def _make_demo_goods(n: int = 240, seed: int = 42) -> pd.DataFrame:

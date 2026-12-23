@@ -77,6 +77,8 @@ def main() -> None:
         names = df["商品名称"].astype(str)
         custom_mask = names.str.contains(pat, regex=True, na=False)
         non_goods_mask = names.str.contains(rules["NON_GOODS_PATTERN"], regex=True, na=False)
+        brand_mask = names.str.contains(rules.get("NON_ANIME_BRAND_PATTERN", "^\b$"), regex=True, na=False)
+        non_goods_mask = non_goods_mask | brand_mask
         drop_mask = custom_mask | non_goods_mask
         df = df.loc[~drop_mask].copy()
         dropped = int(custom_mask.sum())
