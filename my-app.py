@@ -204,6 +204,11 @@ DOMESTIC_IPS: list[str] = [
     "洛天依", "vsinger", "欲言难止", "敖敖待捕", "恶之环", "冬隐归路",
     "白色闪电", "超自然行动", "伪装学渣", "天官赐福", "残次品", "薄雾",
     "鸣潮", "诟病", "恋与深空", "时空中的绘旅人", "镇魂", "某某",
+    # 详情页 IP 授权名（B站会员购 ipRightName）常见值
+    "重返未来", "战双帕弥什", "终末地", "师兄啊师兄", "原神", "绝区零",
+    # 授权名实测补充（2026-12 重采）
+    "盗墓笔记", "黑神话", "洛克王国", "苏丹的游戏", "从万米高空降临",
+    "碧蓝航线", "少女前线", "明日方舟", "鸣潮", "时光代理人",
 ]
 
 # 进口（日谷）IP 名单（子串匹配）
@@ -242,6 +247,14 @@ IMPORT_IPS: list[str] = [
     "金牌得主", "muse dash", "hololive", "virtuareal", "坂本日常",
     "sakamoto days", "防风少年", "药屋少女", "无职转生", "转生史莱姆",
     "利姆鲁", "overlord", "骨王", "胆大党", "电锯人", "恶魔人",
+    # 详情页 IP 授权名（B站会员购 ipRightName）常见值
+    "世界计划", "プロセカ", "pjsk", "缤纷舞台", "bang dream", "梦想协奏曲",
+    "少女乐团派对", "三丽鸥", "sanrio", "lovelive", "lovelive!",
+    # 授权名实测补充（2026-12 重采）
+    "超时空辉夜姬", "跃动青春", "四月是你的谎言", "灵能百分百", "防风铃",
+    "轻音少女", "游戏人生", "中二病", "百日战纪", "公主连结", "薰香花朵",
+    "更衣人偶", "偶像大师", "不时用俄语", "英雄传说", "地缚少年花子君",
+    "五等分", "hunter", "妮姬", "边狱巴士", "学园偶像", "圣斗士星矢",
 ]
 
 PLATFORMS = ["淘宝", "天猫", "闲鱼", "哔哩哔哩会员购"]
@@ -446,6 +459,13 @@ def load_bili() -> pd.DataFrame:
     df["价格"] = df["价格"].map(_parse_number)
     df["想要人数"] = df["想要人数"].map(_parse_number) if "想要人数" in df.columns else np.nan
     df = df.dropna(subset=["品类", "价格", "IP来源"])
+    # 采集脚本从会员购详情页补到了 IP 授权名（ipRightName / brandName）时，
+    # 合并标题与授权名重新判定，避免只靠标题漏判。
+    auth_col = next((c for c in ("IP授权", "品牌") if c in df.columns), None)
+    if auth_col is not None:
+        auth = df[auth_col].fillna("").astype(str)
+        merged = df["商品名称"].astype(str) + " " + auth
+        df["IP来源"] = merged.map(classify_ip)
     df = df[df["价格"] >= PRICE_FLOOR]  # 剔除定金链接等 0 元异常价
     df = df[~df["品类"].astype(str).isin(CATEGORY_EXCLUDE)]  # 卡牌不在研究范围
     if not df.empty and "商品名称" in df.columns:
