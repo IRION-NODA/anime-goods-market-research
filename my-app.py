@@ -183,6 +183,28 @@ st.markdown(
       transition:background-color .2s, translate .2s, width .2s;
     }
 
+    /* 页签文字前的小图标 */
+    [data-testid="stTab"] p::before{
+      content:""; display:inline-block; width:17px; height:17px;
+      margin-right:6px; vertical-align:-3.5px;
+      background-position:center; background-size:contain; background-repeat:no-repeat;
+    }
+    [data-testid="stTab"]:nth-child(1) p::before{background-image:url("/app/static/tab_ic_1_market.png");}
+    [data-testid="stTab"]:nth-child(2) p::before{background-image:url("/app/static/tab_ic_2_category.png");}
+    [data-testid="stTab"]:nth-child(3) p::before{background-image:url("/app/static/tab_ic_3_price.png");}
+    [data-testid="stTab"]:nth-child(4) p::before{background-image:url("/app/static/tab_ic_4_compare.png");}
+    [data-testid="stTab"]:nth-child(5) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
+    [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
+    [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_7_field.png");}
+    /* 选中态：图标落到白色小圆徽章上，压在胶囊上依然清楚 */
+    [data-testid="stTab"][aria-selected="true"] p::before{
+      background-color:#fff; background-size:86% 86%;
+      border-radius:999px;
+      box-shadow:0 1px 4px rgba(120,20,60,.20);
+    }
+    /* 页内子页签（如 M1 里的三家机构）不加图标 */
+    [data-testid="stTabPanel"] [data-testid="stTab"] p::before{content:none !important; background-image:none !important;}
+
     /* 页签上方的可爱装饰贴纸带 */
     .tab-deco{
       display:flex; justify-content:center; align-items:flex-end;
