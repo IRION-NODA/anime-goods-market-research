@@ -173,6 +173,16 @@ st.markdown(
     [data-testid="stTab"][aria-selected="true"] span,
     [data-testid="stTab"][aria-selected="true"] div{color:#fff !important;}
 
+    /* 选中页签下方的小彩条（接管 Streamlit 自带 indicator） */
+    [data-testid="stTab"] .react-aria-SelectionIndicator{
+      left:22% !important; right:auto !important; width:56% !important;
+      bottom:-3px !important; height:3px !important;
+      border-radius:999px !important;
+      background:linear-gradient(90deg,#FFB8D4,#EC6A9C 50%,#9B6BE8) !important;
+      box-shadow:0 2px 7px rgba(236,106,156,.45);
+      transition:background-color .2s, translate .2s, width .2s;
+    }
+
     /* 页签上方的可爱装饰贴纸带 */
     .tab-deco{
       display:flex; justify-content:center; align-items:flex-end;
