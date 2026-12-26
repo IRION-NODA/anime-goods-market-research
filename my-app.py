@@ -173,6 +173,21 @@ st.markdown(
     [data-testid="stTab"][aria-selected="true"] span,
     [data-testid="stTab"][aria-selected="true"] div{color:#fff !important;}
 
+    /* 页签上方的可爱装饰贴纸带 */
+    .tab-deco{
+      display:flex; justify-content:center; align-items:flex-end;
+      margin:0 0 -10px; pointer-events:none;
+    }
+    .tab-deco img{
+      width:min(660px, 76%); height:auto; opacity:.96;
+      filter:drop-shadow(0 5px 10px rgba(200,90,140,.18));
+      animation:decoFloat 5.5s ease-in-out infinite;
+    }
+    @keyframes decoFloat{
+      0%,100%{transform:translateY(0);}
+      50%{transform:translateY(-4px);}
+    }
+
     /* 图表卡片 */
     [data-testid="stPlotlyChart"]{
       background:#fff; border-radius:16px; padding:10px 10px 4px;
@@ -1619,6 +1634,11 @@ st.caption(
 st.caption(
     "成交额仅统计淘宝/天猫（以付款人数为销量代理）：B站会员购、千岛、日本官方无公开成交量，"
     "销量恒为 0，不参与成交额计算——它们只以价格与热度口径参与分析。"
+)
+
+st.markdown(
+    '<div class="tab-deco"><img src="/app/static/tab_deco.png" alt=""></div>',
+    unsafe_allow_html=True,
 )
 
 tab1, tab2, tab3, tab4, tab_chat, tab_bili, tab5 = st.tabs(
