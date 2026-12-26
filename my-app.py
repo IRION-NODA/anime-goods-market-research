@@ -34,6 +34,20 @@ import plotly.graph_objects as go
 import requests
 import streamlit as st
 
+from assets_inline import ASSETS as _ASSETS
+
+
+def _inline(html: str) -> str:
+    """把 /app/static/*.png 引用换成内联 data URI。
+
+    Streamlit Community Cloud 上 `/app/static/` 静态路由不可靠（常 404），
+    内联后与部署环境无关。素材由 scripts/build_assets.py 生成。
+    """
+    for _name, _uri in _ASSETS.items():
+        html = html.replace(f"/app/static/{_name}.png", _uri)
+    return html
+
+
 # 全局默认配色：粉紫系，未单独指定颜色的图表沿用此序列
 px.defaults.template = "plotly_white"
 px.defaults.color_discrete_sequence = [
@@ -58,7 +72,8 @@ APP_DIR = Path(__file__).resolve().parent
 #     只改观感，不改任何数据与口径。
 # ----------------------------------------------------------------------------
 st.markdown(
-    """
+    _inline(
+        """
     <style>
     :root{
       --ink:#2A1B24;
@@ -278,7 +293,8 @@ st.markdown(
       .hero-chara{display:none;}
     }
     </style>
-    """,
+    """
+    ),
     unsafe_allow_html=True,
 )
 DATA_DIR = APP_DIR / "data"
@@ -1564,7 +1580,7 @@ with st.sidebar:
         )
 
     st.markdown(
-        '<img class="side-chara" src="/app/static/chara_sit.png" alt="">',
+        _inline('<img class="side-chara" src="/app/static/chara_sit.png" alt="">'),
         unsafe_allow_html=True,
     )
 
@@ -1583,7 +1599,8 @@ f = df_all.loc[mask].copy()
 # 4. 页面标题与 KPI
 # ----------------------------------------------------------------------------
 st.markdown(
-    f"""
+    _inline(
+        f"""
     <div class="hero">
       <div class="hero-kicker">Data Visualization · 个人项目</div>
       <h1>动漫谷子经济：市场大盘与品类结构</h1>
@@ -1599,7 +1616,8 @@ st.markdown(
     <p style="margin:-6px 0 14px; font-size:12.5px; color:#77809A;">
       题目：动漫谷子经济行业调研——基于公开报告与电商数据的市场大盘与品类结构分析
     </p>
-    """,
+    """
+    ),
     unsafe_allow_html=True,
 )
 
@@ -1669,7 +1687,7 @@ st.caption(
 )
 
 st.markdown(
-    '<div class="tab-deco"><img src="/app/static/tab_deco.png" alt=""></div>',
+    _inline('<div class="tab-deco"><img src="/app/static/tab_deco.png" alt=""></div>'),
     unsafe_allow_html=True,
 )
 
