@@ -266,7 +266,7 @@ FIELD_DICT = pd.DataFrame(
         ("平台", "文本", "渠道对照"),
         ("店铺", "文本", "采集卡片上的店铺名；用于识别品牌直营与授权经销渠道"),
         ("店铺类型", "分类（旗舰店/官方店/专卖店/专营店/其他店铺/未知）",
-         "品牌店铺与个人店铺分开看；官方渠道（B站、日本官方）记为官方店"),
+         "品牌店铺与个人店铺分开看；官方渠道（B站、千岛、日本官方）记为官方店"),
         ("采集日期", "日期", "数据时效标注"),
         ("链接", "文本（采集辅助）", "商品详情溯源，不参与统计"),
         ("关键词", "文本（采集辅助）", "检索词溯源，不参与统计"),
@@ -1481,10 +1481,15 @@ with st.sidebar:
         sel_shop = st.multiselect("店铺类型", _shop_order, default=_shop_order)
         _tb_all = df_all[df_all["平台"].isin(["淘宝", "天猫"])]
         _brand_n = int(_tb_all["店铺类型"].isin(BRAND_SHOP_TYPES).sum())
+        _named = _tb_all["店铺类型"].astype(str).ne("未知")
+        _tm_all = df_all[df_all["平台"] == "天猫"]
+        _tb_only = df_all[df_all["平台"] == "淘宝"]
         st.caption(
             f"淘宝/天猫内品牌店铺（旗舰/官方/专卖/专营）{_brand_n:,} 条，"
             f"占该两平台样本 {_brand_n / max(len(_tb_all), 1):.1%}；"
-            "只保留品牌店铺可排除个人店与来图印刷品的价格干扰。"
+            f"其中天猫 {int(_tm_all['店铺类型'].astype(str).ne('未知').sum()):,}/{len(_tm_all):,} 条可识别店铺名，"
+            f"淘宝仅 {int(_tb_only['店铺类型'].astype(str).ne('未知').sum()):,}/{len(_tb_only):,} 条"
+            "（淘宝列表页多数不显示店铺名），故该比例实际主要由天猫贡献。"
         )
     else:
         sel_shop = []
@@ -1556,8 +1561,15 @@ if f.empty:
     st.stop()
 
 f["成交额"] = f["价格"] * f["销量"]
-turnover = f["成交额"].sum()
-domestic_turnover = f.loc[f["IP来源"] == "国谷", "成交额"].sum()
+# 成交额只在淘宝/天猫成立：B站会员购、千岛、日本官方均无公开成交量，合并时销量记 0。
+# 若把三者一并求和，等价于把「没有成交数据」当成「零成交」，会系统性压低成交额，故单独口径。
+_has_plat = "平台" in f.columns
+_third_mask = (
+    f["平台"].isin(["淘宝", "天猫"]) if _has_plat else pd.Series(True, index=f.index)
+)
+turnover = f.loc[_third_mask, "成交额"].sum()
+domestic_turnover = f.loc[_third_mask & (f["IP来源"] == "国谷"), "成交额"].sum()
+_third_n = int(_third_mask.sum())
 
 # 顶部 KPI 采用公开报告口径（宏观年度数据），不随商品筛选变化
 _cagr_2629 = (
@@ -1598,10 +1610,15 @@ st.caption(
 )
 st.caption(
     f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）· 均价 {f['价格'].mean():,.1f} 元 · "
-    f"中位价 {f['价格'].median():,.1f} 元 · 样本成交额 {turnover / 10000:,.1f} 万元 · "
-    f"国谷成交额占比 {domestic_turnover / turnover:.1%}"
+    f"中位价 {f['价格'].median():,.1f} 元 · "
+    f"淘宝/天猫样本成交额 {turnover / 10000:,.1f} 万元（{_third_n:,} 条，占筛选样本 "
+    f"{_third_n / max(len(f), 1):.0%}）· 其中内国谷成交额占比 {domestic_turnover / turnover:.1%}"
     if turnover
     else f"当前筛选样本：{len(f):,} 条（全样本 {len(df_all):,} 条）"
+)
+st.caption(
+    "成交额仅统计淘宝/天猫（以付款人数为销量代理）：B站会员购、千岛、日本官方无公开成交量，"
+    "销量恒为 0，不参与成交额计算——它们只以价格与热度口径参与分析。"
 )
 
 tab1, tab2, tab3, tab4, tab_chat, tab_bili, tab5 = st.tabs(
@@ -2062,8 +2079,9 @@ with tab2:
         )
         st.caption(
             f"样本量 {len(f)} 条；占比为该筛选样本内的相对结构，不外推总体。"
-            "日本官方与 B 站会员购均为官方定价渠道，无公开成交数据，销量与成交额按 0 计——"
-            "其条数计入商品数，但不计入销量占比。"
+            "销量与成交额实际只由淘宝/天猫贡献（以付款人数为销量代理）："
+            "B站会员购、千岛、日本官方均无公开成交数据，销量按 0 计——"
+            "其条数计入商品数，但不计入销量与成交额占比。"
         )
 
         if not struct.empty:
@@ -2235,11 +2253,12 @@ with tab3:
     )
 
     _jp_n = len(load_jp())
-    if _jp_n:
+    _qd_n = len(load_qiandao())
+    if _jp_n or _qd_n:
         st.caption(
-            f"本页价格轴已包含日本官方渠道（Animate／Animate Store／Good Smile 等）{_jp_n} 条，"
-            "按 1 日元 ≈ 0.048 元折算为人民币后与淘宝/天猫同轴比较；"
-            "该渠道无公开成交数据，不参与销量与成交额统计。"
+            f"本页价格轴已包含官方渠道：日本官方通贩站点 {_jp_n} 条（日元按 1 日元 ≈ 0.048 元折算）、"
+            f"千岛图鉴 {_qd_n} 条（品牌官方发售价，含税）。"
+            "两者均无公开成交数据，不参与销量与成交额统计，仅以价格参与同轴比较。"
         )
 
 # ----------------------------------------------------------------------------
@@ -2558,6 +2577,7 @@ with tab_bili:
             st.caption(
                 _msg + "。品牌店铺由品牌或授权方直营，价格更接近官方定价；"
                 "「其他店铺」含个人卖家与非授权经销，价格离散度更高，看板可只勾选品牌店铺做稳健性对照。"
+                "需注意淘宝列表页多数不显示店铺名，该比例主要由天猫贡献。"
             )
 
         # ---- 跨平台热度对照 ----
