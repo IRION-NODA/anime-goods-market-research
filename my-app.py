@@ -1557,6 +1557,12 @@ with st.sidebar:
     else:
         sel_shop = []
 
+    kw = st.text_input(
+        "商品关键词（角色 / IP / 款式）",
+        placeholder="例如：蝴蝶忍、鬼灭之刃、吧唧",
+        help="按商品标题包含的词筛选，用于现场查某个角色或某款商品。",
+    )
+
     p_lo, p_hi = float(np.floor(df_all["价格"].min())), float(np.ceil(df_all["价格"].max()))
     if p_hi <= p_lo:  # 全部商品同价时滑块上下界不能相等
         p_hi = p_lo + 1.0
@@ -1593,6 +1599,9 @@ if has_platform and sel_plat:
     mask &= df_all["平台"].isin(sel_plat)
 if has_shop and sel_shop:
     mask &= df_all["店铺类型"].isin(sel_shop)
+_kw = kw.strip()
+if _kw and "商品名称" in df_all.columns:
+    mask &= df_all["商品名称"].astype(str).str.contains(_kw, case=False, na=False)
 f = df_all.loc[mask].copy()
 
 # ----------------------------------------------------------------------------
