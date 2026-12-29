@@ -1030,23 +1030,167 @@ DEEPSEEK_MODEL = "deepseek-chat"
 
 # 问句里的无信息词，抽取检索词前先剔除
 _QUERY_NOISE = [
-    "多少钱", "大概多少", "大概", "价格", "价位", "价钱", "报价", "贵不贵", "便宜", "多少",
-    "请问", "问一下", "一个", "现在", "市场", "行情", "元左右", "元", "块", "左右", "一般",
+    "多少钱呀", "多少钱", "大概多少", "大概", "价格", "价位", "价钱", "报价", "贵不贵", "便宜",
+    "多少", "请问", "问一下", "现在", "市场", "行情", "元左右", "左右", "一般", "怎么样",
+    "这款", "这个", "那款", "值不值", "值得买", "值得", "入手", "呀", "呢", "吗",
 ]
-_SPLIT_RE = re.compile(r"[\s,，、/|;；:：!！?？。.~～]+")
+_SPLIT_RE = re.compile(r"[\s,，、/|;；:：!！?？。.~～·・\-—–_]+")
 _CATEGORY_WORDS = [
     "吧唧", "徽章", "纸制品", "色纸", "拍立得", "明信片", "透卡", "相卡", "镭射票",
     "亚克力", "立牌", "挂件", "卡牌", "毛绒", "玩偶", "手办", "谷子", "周边",
 ]
 
+# 品牌/系列/厂牌的中英日写法，用户写中文、商品标题写品牌名时也能对上
+_BRAND_ALIASES = {
+    "sega": ["sega", "世嘉"],
+    "世嘉": ["世嘉", "sega"],
+    "万代": ["万代", "bandai", "バンダイ"],
+    "bandai": ["bandai", "万代"],
+    "眼镜厂": ["眼镜厂", "banpresto", "バンプレスト"],
+    "banpresto": ["banpresto", "眼镜厂"],
+    "megahouse": ["megahouse"],
+    "寿屋": ["寿屋", "kotobukiya"],
+    "aniplex": ["aniplex"],
+    "furyu": ["furyu", "フリュー"],
+    "gsc": ["gsc", "good smile", "奸笑社"],
+    "alter": ["alter"],
+    "luminasta": ["luminasta"],
+    "qposket": ["qposket"],
+    "lookup": ["lookup", "look up"],
+    "figuarts": ["figuarts"],
+    "nendoroid": ["nendoroid", "ねんどろいど", "黏土人"],
+    "景品": ["景品"],
+}
+# 角色名中日写法
+_CHAR_ALIASES = {
+    "蝴蝶忍": ["蝴蝶忍", "胡蝶忍", "胡蝶しのぶ", "しのぶ"],
+    "胡蝶忍": ["胡蝶忍", "蝴蝶忍", "胡蝶しのぶ", "しのぶ"],
+    "初音未来": ["初音未来", "初音ミク", "初音"],
+    "初音": ["初音", "初音ミク"],
+    "炭治郎": ["炭治郎"],
+    "祢豆子": ["祢豆子", "禰豆子"],
+}
+# 造型/姿态词的同义写法
+_QUALIFIER_ALIASES = {
+    "持刀": ["持刀", "拔刀", "持剑"],
+    "拔刀": ["拔刀", "持刀"],
+}
+# 问句里点了平台名，就直接按平台过滤，不算「库里没有的词」
+_PLATFORM_WORDS = {
+    "淘宝": "淘宝", "天猫": "天猫", "千岛": "千岛",
+    "b站": "B站", "哔哩": "B站", "哔哩哔哩": "B站", "会员购": "B站", "日本官方": "日本官方",
+}
+# 中日字形差异，生成变体后再做命中
+_CHAR_VARIANTS = {"蝴": "胡", "胡": "蝴", "祢": "禰", "禰": "祢"}
+# 太泛的词，单独命中不足以说明是同一款（避免「雪未来」被拆成「未来」后乱命中）
+_GENERIC_WORDS = {
+    "未来", "系列", "限定", "动漫", "周边", "模型", "摆件", "礼物", "正版", "官方", "日版",
+    "款", "版", "套装", "盲盒", "手办模型", "二次元",
+}
 
-def _query_tokens(query: str) -> list[str]:
-    """把自然语言问句切成检索词，去掉价格问法与标点。"""
+
+def _variants(term: str) -> list[str]:
+    """生成一个词的常见字形变体（如「蝴蝶忍」与「胡蝶忍」）。"""
+    out = {term}
+    for i, ch in enumerate(term):
+        if ch in _CHAR_VARIANTS:
+            out.add(term[:i] + _CHAR_VARIANTS[ch] + term[i + 1:])
+    return sorted(out, key=len, reverse=True)
+
+
+def _hit_count(names, term: str) -> int:
+    """统计商品名里包含该词的条数（用于判断检索词在库里有没有着落）。"""
+    if names is None or not term:
+        return 0
+    return int(names.str.contains(re.escape(term), case=False, na=False).sum())
+
+
+def _greedy_pieces(text: str, names, min_len: int = 2):
+    """把库里查不到的长串按最长可命中片段切开，剩下的部分作为「库里没有的词」返回。"""
+    pieces, skips, run, i = [], [], "", 0
+    while i < len(text):
+        found = 0
+        for length in range(len(text) - i, min_len - 1, -1):
+            if _hit_count(names, text[i:i + length]) > 0:
+                found = length
+                break
+        if found:
+            if run:
+                skips.append(run)
+                run = ""
+            pieces.append(text[i:i + found])
+            i += found
+        else:
+            run += text[i]
+            i += 1
+    if run:
+        skips.append(run)
+    pieces = [p for p in pieces if not any(p != o and p in o for o in pieces)]
+    skips = [s for s in skips if len(s) >= 2]
+    # 拆出来的片段太泛、或只覆盖了原串一小部分时，不认为拆成功（整串按「库里没有」处理）
+    covered = sum(len(p) for p in pieces if p not in _GENERIC_WORDS)
+    if pieces and (covered < 0.6 * len(text) or all(p in _GENERIC_WORDS for p in pieces)):
+        return [], [text]
+    return [p for p in pieces if p not in _GENERIC_WORDS], skips
+
+
+def resolve_query_terms(pool: pd.DataFrame, query: str):
+    """把问句拆成检索词组（每个词组合同义词，命中任一即算命中）与库里没有的描述词。
+
+    返回 (groups, misses, names)。groups 形如 [["HAOREN","胡蝶忍"], ["手办"]]；
+    misses 是问句里出现了、但库里没有任何商品名包含的词（如「持刀」）。
+    """
+    names = None
+    if pool is not None and not pool.empty and "商品名称" in pool.columns:
+        names = pool["商品名称"].astype(str)
+
     q = str(query or "")
     for w in _QUERY_NOISE:
         q = q.replace(w, " ")
-    toks = [t.strip() for t in _SPLIT_RE.split(q) if t.strip()]
-    return [t for t in toks if len(t) >= 2]
+    chunks = [c.strip() for c in _SPLIT_RE.split(q) if c.strip()]
+
+    groups, misses, seen = [], [], set()
+    for chunk in chunks:
+        if len(chunk) < 2:
+            continue
+        low = chunk.lower()
+        if low in _PLATFORM_WORDS:
+            continue
+        alias_list = None
+        if low in _BRAND_ALIASES:
+            alias_list = _BRAND_ALIASES[low]
+        elif chunk in _CHAR_ALIASES:
+            alias_list = _CHAR_ALIASES[chunk]
+        elif chunk in _QUALIFIER_ALIASES:
+            alias_list = _QUALIFIER_ALIASES[chunk]
+
+        if alias_list:
+            alias_list = list(dict.fromkeys(alias_list))
+            if max(_hit_count(names, a) for a in alias_list) > 0:
+                groups.append(alias_list)
+            else:
+                # 品牌/角色/造型词在库里一条都对不上，也要如实告诉用户
+                misses.append(chunk)
+            continue
+        if _hit_count(names, chunk) > 0:
+            groups.append(_variants(chunk))
+            continue
+        pieces, skips = _greedy_pieces(chunk, names) if names is not None else ([], [])
+        for p in pieces:
+            groups.append(_variants(p))
+        misses.extend(skips)
+        if not pieces and not skips:
+            misses.append(chunk)
+
+    # 去掉重复的词组（同一问句里重复出现的品牌、角色只算一次）
+    uniq, keys = [], set()
+    for g in groups:
+        key = "|".join(sorted({a.lower() for a in g}))
+        if key in keys:
+            continue
+        keys.add(key)
+        uniq.append(g)
+    return uniq, list(dict.fromkeys(misses)), names
 
 
 def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
@@ -1100,7 +1244,7 @@ def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
     if not frames:
         return pd.DataFrame()
 
-    cols = ["商品名称", "品类", "IP来源", "平台", "价格", "热度", "热度口径", "采集日期", "链接"]
+    cols = ["商品名称", "品类", "IP来源", "平台", "店铺", "价格", "热度", "热度口径", "采集日期", "链接"]
     pool = pd.concat([f[[c for c in cols if c in f.columns]] for f in frames], ignore_index=True)
     for c in cols:
         if c not in pool.columns:
@@ -1108,6 +1252,85 @@ def build_price_pool(main_df: pd.DataFrame) -> pd.DataFrame:
     pool["价格"] = pd.to_numeric(pool["价格"], errors="coerce")
     pool["热度"] = pd.to_numeric(pool["热度"], errors="coerce")
     return pool.dropna(subset=["价格"])[cols].reset_index(drop=True)
+
+
+def search_goods_ex(
+    pool: pd.DataFrame,
+    keyword: str,
+    category: str = "",
+    ip_source: str = "",
+    platform: str = "",
+    top_n: int = 20,
+):
+    """单品级检索：按「命中了几个检索词」算覆盖度，覆盖度高的排前面。
+
+    返回 (rows, meta)。rows 带 _coverage（匹配到的检索词权重占比，1.0 即问句里所有能查到的词都对上了）；
+    meta 里回传命中词组、库里查不到的描述词、同款条数、最高覆盖度，供模型判断「是不是这款」。
+    """
+    meta = {
+        "keyword": keyword,
+        "groups": [],
+        "missing_terms": [],
+        "matched": 0,
+        "exact_matched": 0,
+        "full_matched": 0,
+        "top_coverage": 0.0,
+    }
+    if pool is None or pool.empty:
+        return pd.DataFrame(), meta
+
+    df = pool.copy()
+    if not platform:
+        # 问句里直接点了平台名（如「千岛」「B站」）时按平台过滤
+        for word, plat in _PLATFORM_WORDS.items():
+            if word in str(keyword).lower():
+                platform = plat
+                break
+    if category:
+        df = df[df["品类"].astype(str).str.contains(str(category), case=False, na=False)]
+    if ip_source:
+        df = df[df["IP来源"].astype(str).str.contains(str(ip_source), case=False, na=False)]
+    if platform:
+        df = df[df["平台"].astype(str).str.contains(str(platform), case=False, na=False)]
+    if df.empty:
+        return df, meta
+
+    groups, misses, _ = resolve_query_terms(pool, keyword)
+    meta["groups"] = ["/".join(g) for g in groups]
+    meta["missing_terms"] = misses
+
+    if groups:
+        names = df["商品名称"].astype(str)
+        hit_w = pd.Series(0.0, index=df.index)
+        total_w = 0.0
+        for g in groups:
+            weight = 1.0 if any(cw in g[0] for cw in _CATEGORY_WORDS) else 2.0
+            total_w += weight
+            matched = pd.Series(False, index=df.index)
+            for alias in g:
+                matched = matched | names.str.contains(re.escape(alias), case=False, na=False)
+            hit_w = hit_w + matched.astype(float) * weight
+        df = df.assign(_coverage=(hit_w / max(total_w, 1e-9)).round(3))
+        df = df[df["_coverage"] > 0]
+        if df.empty:
+            return df, meta
+        df["_heat"] = pd.to_numeric(df["热度"], errors="coerce").fillna(-1)
+        df = df.sort_values(["_coverage", "_heat"], ascending=[False, False])
+    else:
+        df["_heat"] = pd.to_numeric(df["热度"], errors="coerce").fillna(-1)
+        df = df.assign(_coverage=0.0).sort_values("_heat", ascending=False)
+
+    meta["matched"] = int(len(df))
+    meta["top_coverage"] = round(float(df["_coverage"].max()), 3)
+    meta["full_matched"] = int((df["_coverage"] >= 0.999).sum())
+    # 问句里还有库里查不到的词（如「持刀」）时，就算覆盖率 100% 也只能算近似款，不算同款
+    meta["exact_matched"] = int(meta["full_matched"]) if not misses else 0
+
+    # 分平台各取前 N：否则热度为 NaN 的官方渠道会被高热度平台整体挤出结果
+    if "平台" in df.columns and df["平台"].nunique() > 1:
+        df = df.groupby("平台", group_keys=False, dropna=False).head(int(top_n))
+    df = df.head(int(top_n) * 4).drop(columns=["_heat"]).reset_index(drop=True)
+    return df, meta
 
 
 def search_goods(
@@ -1118,59 +1341,26 @@ def search_goods(
     platform: str = "",
     top_n: int = 20,
 ) -> pd.DataFrame:
-    """按关键词对商品名做加权命中打分（IP/款式词权重高于品类词），返回候选明细。"""
-    if pool is None or pool.empty:
-        return pd.DataFrame()
-
-    df = pool.copy()
-    if category:
-        df = df[df["品类"].astype(str).str.contains(str(category), case=False, na=False)]
-    if ip_source:
-        df = df[df["IP来源"].astype(str).str.contains(str(ip_source), case=False, na=False)]
-    if platform:
-        df = df[df["平台"].astype(str).str.contains(str(platform), case=False, na=False)]
-    if df.empty:
-        return df
-
-    tokens = _query_tokens(keyword)
-    # 问句里出现了品类词（吧唧/立牌/手办…）就先把范围收敛到该品类，避免混入周边品类拉偏价格
-    cat_hits = [t for t in tokens if any(cw in t for cw in _CATEGORY_WORDS)]
-    if cat_hits and not category:
-        narrowed = df[df["品类"].astype(str).apply(lambda s: any(k in s for k in cat_hits))]
-        if not narrowed.empty:
-            df = narrowed
-
-    if tokens:
-        names = df["商品名称"].astype(str)
-        score = pd.Series(0.0, index=df.index)
-        weight_total = 0.0
-        for tok in tokens:
-            weight = 1.0 if any(cw in tok for cw in _CATEGORY_WORDS) else 2.0
-            weight_total += weight
-            score = score + names.str.contains(re.escape(tok), case=False, na=False) * weight
-        df = df.assign(_score=(score / max(weight_total, 1e-9)).round(3))
-        df = df[df["_score"] > 0]
-        if df.empty:
-            return df
-        df = df.sort_values(["_score", "热度"], ascending=[False, False])
-    else:
-        df = df.sort_values("热度", ascending=False)
-
-    # 分平台各取前 N：否则热度为 NaN 的官方渠道会被高热度平台整体挤出结果
-    if "平台" in df.columns and df["平台"].nunique() > 1:
-        df = (
-            df.groupby("平台", group_keys=False, dropna=False)
-            .head(int(top_n))
-            .reset_index(drop=True)
-        )
-    return df.head(int(top_n) * 4).reset_index(drop=True)
+    """按关键词检索单品明细（覆盖度优先，同覆盖度再按平台热度排）。"""
+    rows, _ = search_goods_ex(pool, keyword, category, ip_source, platform, top_n)
+    return rows
 
 
 def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
-    """按平台汇总同一关键词下的价格分布，作为 LLM 制表的依据。"""
-    rows = search_goods(pool, keyword, top_n=top_n)
+    """按平台汇总同一关键词下的价格分布，只统计覆盖度最高的那一档，避免把近似款混进来。"""
+    rows, meta = search_goods_ex(pool, keyword, top_n=top_n)
     if rows.empty:
-        return {"keyword": keyword, "matched": 0, "platforms": {}, "items": []}
+        return {
+            "keyword": keyword,
+            "matched": 0,
+            "exact_matched": 0,
+            "missing_terms": meta.get("missing_terms", []),
+            "platforms": {},
+            "items": [],
+        }
+
+    top_cov = float(rows["_coverage"].max())
+    rows = rows[rows["_coverage"] >= top_cov - 1e-9].copy()
 
     out = {}
     for plat, grp in rows.groupby("平台"):
@@ -1187,19 +1377,33 @@ def price_compare(pool: pd.DataFrame, keyword: str, top_n: int = 40) -> dict:
             "采集日期": sorted({str(v) for v in grp["采集日期"].dropna().unique()})[:3],
         }
 
+    def _cell(row, col):
+        v = row.get(col)
+        return "" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v)
+
     items = [
         {
-            "商品名称": str(r["商品名称"])[:60],
+            "商品名称": str(r["商品名称"])[:70],
             "平台": str(r["平台"]),
+            "店铺": _cell(r, "店铺"),
             "品类": str(r["品类"]),
             "IP来源": str(r["IP来源"]),
             "价格": round(float(r["价格"]), 2),
             "热度": None if pd.isna(r["热度"]) else int(r["热度"]),
             "热度口径": str(r["热度口径"]),
+            "链接": _cell(r, "链接"),
+            "覆盖率": float(r["_coverage"]),
         }
         for _, r in rows.head(12).iterrows()
     ]
-    return {"keyword": keyword, "matched": int(len(rows)), "platforms": out, "items": items}
+    return {
+        "keyword": keyword,
+        "matched": int(meta["matched"]),
+        "exact_matched": int(meta["exact_matched"]),
+        "missing_terms": meta.get("missing_terms", []),
+        "platforms": out,
+        "items": items,
+    }
 
 
 def web_search(query: str, count: int = 8) -> dict:
@@ -1242,15 +1446,17 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_goods",
-            "description": "在已采集的谷子商品库里按关键词检索单品，返回名称/平台/价格/热度明细。"
-                           "关键词支持 IP 名、角色名、款式名、品类名。",
+            "description": "在已采集的谷子商品库里按关键词检索单品，返回名称/平台/店铺/价格/热度/链接，"
+                           "并回传 exact_matched（同款条数）、top_coverage（最高覆盖度）、"
+                           "missing_terms（库里查不到的描述词）。关键词应包含品牌、角色、造型、品类等全部特征词。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "keyword": {"type": "string", "description": "检索词，如「初音 雪未来 吧唧」"},
+                    "keyword": {"type": "string", "description": "检索词，如「Sega 蝴蝶忍 持刀 手办」"},
                     "category": {"type": "string", "description": "可选，品类过滤，如「吧唧（徽章）」"},
                     "ip_source": {"type": "string", "description": "可选，IP 来源过滤，取「国谷」或「日谷」"},
-                    "top_n": {"type": "integer", "description": "返回条数，默认 20，最大 50"},
+                    "platform": {"type": "string", "description": "可选，平台过滤，如「淘宝」「B站会员购」「千岛」「日本官方」"},
+                    "top_n": {"type": "integer", "description": "每个平台返回条数，默认 20，最大 50"},
                 },
                 "required": ["keyword"],
             },
@@ -1290,57 +1496,85 @@ TOOL_SCHEMAS = [
     },
 ]
 
-SYSTEM_PROMPT = """你是「动漫谷子价格助手」，服务于一个高校课程的数据看板。用户会问具体谷子（动漫周边）的价格，你要给出跨平台对比。本项目采集样本量有限，允许你用网页信息补充，但必须让用户一眼分清数据来源。
+SYSTEM_PROMPT = """你是「动漫谷子价格助手」，服务于一个高校课程的数据看板。用户问具体谷子（动漫周边）的价格时，**第一件事是把这一款本身的价格报出来**，不是先讲这个角色或品类的大致区间。
 
-可用的三类信息来源：
-A. 本项目采集数据（search_goods / price_compare 返回）：淘宝/天猫为第三方成交口径（价格+人付款），B站会员购为官方定价口径（人想要，无成交）。
-B. 公开报告口径：如《2025闲鱼谷子趋势报告》，仅有品类级占比，无单品价格。
-C. 网页检索（web_search 返回）：公开网页信息，附带链接与站点。
+数据分三层，回答里必须让用户一眼分清：
+A. 本项目采集（search_goods / price_compare）：淘宝/天猫=第三方成交口径（价格+人付款），B站会员购、千岛=官方定价/社区口径（人想要），日本官方站=官方定价（无公开成交）。都是采集快照，非实时报价。
+B. 网页来源（web_search）：公开网页信息，要写站点名或链接。
+C. 报告口径：如《2025闲鱼谷子趋势报告》，只有品类级占比，没有单品价格。
 
-调用策略：
-1. 先调 search_goods 或 price_compare 查本地库。
-2. **用户在问某个平台的价格时（提到「日本官方」「淘宝」「天猫」「B站」），必须给 search_goods 传 platform 参数**，
-   不要把「日本官方」的问题用 B 站或淘宝的数据来回答。
-3. 若本地匹配少于 3 条或完全没有，而用户问的是具体商品行情，再调 web_search 补充。
-4. 回答时按来源分层呈现，每层都标明来源类型：
-   - 采集数据 → 写「本项目采集」，附平台、样本数、采集日期；
-   - 网页信息 → 写「网页来源」，附站点名或链接；
-   - 报告口径 → 写「报告口径」，附报告名。
-5. 严禁把网页价格、报告推断说成本项目采集数据；严禁把三类来源混算成一个价格区间。
-6. 若用户问的是结构性/经济性问题（为什么贵、哪个品类更赚钱、国谷与日谷差异、供需与门店变化），
-   不要只报单个商品价格，而是：先给判断，再用采集数据的中位数或占比支撑，必要时引用报告口径的总量数据。
-7. 若给出综合判断，要说明依据了哪几类来源、可信度如何。
-8. 三类都没有结果时，直说数据不足，不要编造具体价格。
-9. 中文回答，用平实的书面语，不用「多半」「大概也许」这类含糊措辞；结构：先给结论，再分来源列数据，最后一句提示采集数据为快照、非实时报价。控制在 350 字以内。"""
+工具调用规则：
+1. 先调 search_goods，keyword 用用户原话里的**全部特征词**（品牌+系列+角色+造型+品类，例：`Sega 蝴蝶忍 持刀 手办`），不要自行简化成只写角色名。
+2. exact_matched>0 表示库里有对得上的同款（问句里每个词都命中）：必须**逐条列出价格明细**（平台｜店铺｜商品名｜价格），价格区间只作最后一句补充。
+3. exact_matched=0 时按下面顺序处理：
+   - full_matched>0：说明「库里没有标 missing_terms 里这些词（如「持刀」）的款」，再逐条列出这批条目的价格，称之为「最接近的款」并写清品牌系列（如 Sega Luminasta）；
+   - full_matched=0：说明库里没有这款，列出 top_coverage 那一档的近似款价格；
+   - 然后调 web_search（query 用完整商品名+「价格」），按渠道整理：渠道/站点+价格+链接，写明「网页来源」。
+4. web_search 也没结果时，可以用你自己的知识给价格判断，但必须标注「模型经验值，非本项目采集、非实时，需自行核验」，并说明依据（厂牌、系列等级、发售年份）。
+5. 严禁把同角色其他款的价格当成该款价格；严禁把三类来源混算成一个区间。
+6. 用户问结构性/经济性问题（为什么贵、哪个品类赚钱、国谷与日谷差异、供需变化）时，先给判断，再用采集数据的中位数/占比支撑，必要时引报告口径总量。
+7. 三类都查不到时直说数据不足，不编造具体价格。
+
+写法：中文，平实书面语；结构＝先给这款的价格（或先声明库里没有这款）→ 明细 → 来源与口径；不用「大概也许」这类含糊措辞；不要向用户提 exact_matched、top_coverage、missing_terms 这类字段名，改用自然语言（如「库里查不到『持刀』这个描述」）；价格单位写「元」「日元」「港元」等，不要用 $ 符号；控制在 400 字以内。"""
 
 
 def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
     """执行 LLM 请求的工具调用，返回 JSON 字符串。"""
     try:
         if name == "search_goods":
-            rows = search_goods(
+            rows, meta = search_goods_ex(
                 pool,
                 keyword=args.get("keyword", ""),
                 category=args.get("category", ""),
                 ip_source=args.get("ip_source", ""),
+                platform=args.get("platform", ""),
                 top_n=min(int(args.get("top_n", 20) or 20), 50),
             )
+
+            def _txt(row, col):
+                v = row.get(col)
+                return "" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v)
+
+            items = [
+                {
+                    "商品名称": str(r["商品名称"])[:70],
+                    "平台": str(r["平台"]),
+                    "店铺": _txt(r, "店铺"),
+                    "品类": str(r["品类"]),
+                    "IP来源": str(r["IP来源"]),
+                    "价格": round(float(r["价格"]), 2),
+                    "热度": None if pd.isna(r["热度"]) else int(r["热度"]),
+                    "热度口径": str(r["热度口径"]),
+                    "采集日期": str(r["采集日期"]) if pd.notna(r["采集日期"]) else "",
+                    "链接": _txt(r, "链接"),
+                    "覆盖率": float(r["_coverage"]),
+                }
+                for _, r in rows.head(14).iterrows()
+            ]
             payload = {
-                "matched": int(len(rows)),
-                "items": [
-                    {
-                        "商品名称": str(r["商品名称"])[:60],
-                        "平台": str(r["平台"]),
-                        "品类": str(r["品类"]),
-                        "IP来源": str(r["IP来源"]),
-                        "价格": round(float(r["价格"]), 2),
-                        "热度": None if pd.isna(r["热度"]) else int(r["热度"]),
-                        "热度口径": str(r["热度口径"]),
-                        "采集日期": str(r["采集日期"]) if pd.notna(r["采集日期"]) else "",
-                    }
-                    for _, r in rows.iterrows()
-                ],
+                "keyword": args.get("keyword", ""),
+                "hit_terms": meta["groups"],
+                "missing_terms": meta["missing_terms"],
+                "matched": meta["matched"],
+                "exact_matched": meta["exact_matched"],
+                "full_matched": meta["full_matched"],
+                "top_coverage": meta["top_coverage"],
+                "items": items,
             }
+            if meta["exact_matched"] > 0:
+                payload["guidance"] = "exact_matched>0：覆盖率 1.0 的条目就是同款，逐条列出平台、店铺、商品名、价格。"
+            elif meta["full_matched"] > 0:
+                payload["guidance"] = (
+                    "库里没有标 missing_terms 里这些词的款：先明说这一点，"
+                    "再列这些品牌+角色对得上的条目价格，标成最接近的款，然后可调 web_search 补网页来源价格。"
+                )
+            elif meta["top_coverage"] > 0:
+                payload["guidance"] = (
+                    "库里没有完全对得上的款：先明说缺 missing_terms 里这些词对应的款，"
+                    "再列这一档覆盖率最高的近似款价格，然后调 web_search 补网页来源价格。"
+                )
+            else:
+                payload["guidance"] = "库里完全没有相关商品：直接调 web_search 找网页来源价格，并说明数据不足。"
             return json.dumps(payload, ensure_ascii=False)
         if name == "price_compare":
             return json.dumps(
@@ -1402,31 +1636,110 @@ def llm_answer(pool: pd.DataFrame, history: list[dict], question: str, api_key: 
     return "抱歉，本次检索轮次过多仍未收敛，请把问题问得更具体一些（例如指出 IP、角色或品类）。"
 
 
+def _safe_md(text: str) -> str:
+    """把模型回答里的美元符号转义，避免被 Markdown 当成公式定界符（NT$1,930 曾被渲染成乱码）。"""
+    return str(text or "").replace("$", "\\$")
+
+
+def render_hit_block(rows: pd.DataFrame, meta: dict, question: str, show: int = 5) -> None:
+    """对话里先把库里命中的单品价格摊开，避免模型只给一个区间。"""
+    if rows is None or rows.empty:
+        miss = "、".join(meta.get("missing_terms") or [])
+        tip = f"（库里没有标「{miss}」的商品）" if miss else ""
+        st.caption(f"库里没有匹配「{question}」的商品{tip}，下面这条回答来自模型联网检索或模型经验判断。")
+        return
+
+    exact = int(meta.get("exact_matched", 0) or 0)
+    full = int(meta.get("full_matched", 0) or 0)
+    top_cov = float(meta.get("top_coverage", 0.0) or 0.0)
+    miss = "、".join(meta.get("missing_terms") or [])
+    if exact > 0:
+        sub = rows[rows["_coverage"] >= 0.999] if "_coverage" in rows.columns else rows
+        st.markdown(f"**库里对得上的同款 {exact} 条**（采集快照价，非实时）")
+    elif full > 0:
+        sub = rows[rows["_coverage"] >= 0.999] if "_coverage" in rows.columns else rows
+        head = f"**库内最接近的款 {full} 条**（库里没有标「{miss}」的）" if miss else f"**库内最接近的款 {full} 条**"
+        st.markdown(head)
+    else:
+        sub = rows[rows["_coverage"] >= top_cov - 1e-9] if "_coverage" in rows.columns else rows
+        label = f"库里没有完全对得上的「{question}」这款"
+        if miss:
+            label += f"，缺的是标「{miss}」的商品"
+        st.markdown(f"**{label}**；下面是覆盖率 {top_cov:.0%} 的近似款")
+
+    view = sub.head(show).copy()
+    view["商品名称"] = view["商品名称"].astype(str).str.slice(0, 40)
+    view["店铺"] = view["店铺"].fillna("—").astype(str).str.slice(0, 14) if "店铺" in view.columns else "—"
+    view["热度"] = [
+        "—" if pd.isna(v) else f"{int(v)} {u}"
+        for v, u in zip(view["热度"], view["热度口径"] if "热度口径" in view.columns else ["—"] * len(view))
+    ]
+    view["价格"] = pd.to_numeric(view["价格"], errors="coerce").round(1)
+    view["采集日期"] = view["采集日期"].astype(str) if "采集日期" in view.columns else ""
+    if "链接" not in view.columns:
+        view["链接"] = ""
+    st.dataframe(
+        view[["平台", "店铺", "商品名称", "价格", "热度", "采集日期", "链接"]],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "价格": st.column_config.NumberColumn("价格（元）", format="%.1f"),
+            "链接": st.column_config.LinkColumn("商品链接", display_text="打开"),
+        },
+    )
+
+
 def retrieval_answer(pool: pd.DataFrame, question: str) -> str:
-    """无 API Key 时的降级回答：直接给检索明细与平台汇总。"""
-    rows = search_goods(pool, question, top_n=20)
+    """无 API Key / 模型不可用时的降级回答：先给单品逐条价格，再给该档的平台汇总。"""
+    rows, meta = search_goods_ex(pool, question, top_n=20)
     if rows.empty:
+        miss = "、".join(meta.get("missing_terms") or [])
+        tail = f"（库里没有标「{miss}」的商品）" if miss else ""
         return (
-            f"样本库里没有匹配「{question}」的商品。可换成更短的词再试，例如只写 IP 名（初音）或品类（吧唧）。"
+            f"样本库里没有匹配「{question}」的商品{tail}。可换成更短的词再试，"
+            "例如只写 IP 名（初音）或品类（吧唧）。"
         )
 
+    exact = int(meta["exact_matched"])
+    full = int(meta.get("full_matched", 0))
+    top_cov = float(meta["top_coverage"])
+    miss = "、".join(meta.get("missing_terms") or [])
+    lines = []
+    if exact > 0:
+        lines.append(f"**库里有 {exact} 条对得上的同款**（采集快照价，非实时报价）")
+    elif full > 0:
+        head = f"**库里没有标「{miss}」的款**" if miss else "**库里没有完全对得上的同款**"
+        lines.append(f"{head}，品牌与角色能对上的是下面这 {full} 条：")
+    else:
+        head = f"**库里没有完全对得上的「{question}」这款**"
+        if miss:
+            head += f"，缺的是标了「{miss}」的商品"
+        lines.append(head)
+        lines.append(f"下面是最接近的一档（覆盖率 {top_cov:.0%}），按近似款参考：")
+    lines.append("")
+    lines.append("| 平台 | 店铺 | 商品名称 | 价格 | 热度 |")
+    lines.append("|---|---|---|---|---|")
+    # 只摊开这一档的条目：否则表头说「2 条」，表里却混进覆盖率更低的近似款
+    if exact > 0 or full > 0:
+        show = rows[rows["_coverage"] >= 0.999] if "_coverage" in rows.columns else rows
+    else:
+        show = rows[rows["_coverage"] >= top_cov - 1e-9] if "_coverage" in rows.columns else rows
+    for _, r in show.head(8).iterrows():
+        shop = str(r["店铺"]) if pd.notna(r.get("店铺")) else "—"
+        heat = "—" if pd.isna(r["热度"]) else f"{int(r['热度'])} {r['热度口径']}"
+        lines.append(f"| {r['平台']} | {shop[:12]} | {str(r['商品名称'])[:34]} | {r['价格']:.1f} 元 | {heat} |")
+
     summary = price_compare(pool, question)
-    lines = [f"**检索到 {summary['matched']} 条相关商品**（采集快照价，非实时报价）", ""]
-    lines.append("| 平台 | 样本数 | 中位价 | P25 | P75 | 区间 | 热度 |")
-    lines.append("|---|---|---|---|---|---|---|")
-    for plat, s in summary["platforms"].items():
-        heat = f"{s['累计热度']:,} {s['热度口径']}" if s.get("累计热度") else "—"
-        lines.append(
-            f"| {plat} | {s['样本数']} | {s['中位价']} | {s['P25']} | {s['P75']} | "
-            f"{s['最低']}–{s['最高']} 元 | {heat} |"
-        )
+    if summary["platforms"]:
+        lines.append("")
+        lines.append("**同档位的平台汇总**")
+        for plat, s in summary["platforms"].items():
+            lines.append(
+                f"- {plat}：{s['样本数']} 条，中位 {s['中位价']} 元，"
+                f"区间 {s['最低']}–{s['最高']} 元（采集 {('、'.join(s['采集日期']) or '—')}）"
+            )
     lines.append("")
-    lines.append("**明细节选**")
-    for _, r in rows.head(8).iterrows():
-        heat = "" if pd.isna(r["热度"]) else f"，{int(r['热度'])} {r['热度口径']}"
-        lines.append(f"- {r['平台']}｜{str(r['商品名称'])[:40]}｜{r['价格']:.1f} 元{heat}")
-    lines.append("")
-    lines.append("> 闲鱼无单品级采集数据，仅能引用官方报告的品类口径，不参与单品比价。")
+    lines.append("> 采集数据为快照，非实时报价；闲鱼无单品级采集，仅能引报告口径。")
     return "\n".join(lines)
 
 
@@ -2772,10 +3085,13 @@ with tab_chat:
                 "未检测到环境变量 DEEPSEEK_API_KEY，当前为纯检索模式（关键词搜索 + 平台汇总表）。"
                 "设置该环境变量后重启看板即可启用模型回答与联网补充。"
             )
-        st.caption(f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购官方渠道。")
+        st.caption(
+            f"检索池 {len(chat_pool):,} 条：淘宝/天猫主样本 + B站会员购、千岛、日本官方渠道；"
+            "含店铺与商品链接，可逐条落到具体渠道。"
+        )
 
     ex_cols = st.columns(3)
-    for _i, _ex in enumerate(["初音未来 雪未来 吧唧", "文豪野犬 吧唧", "手办 价格区间"]):
+    for _i, _ex in enumerate(["Sega 蝴蝶忍 持刀 手办", "初音未来 雪未来 吧唧", "文豪野犬 吧唧"]):
         if ex_cols[_i].button(_ex, key=f"ex_q_{_i}", width="stretch"):
             st.session_state["pending_q"] = _ex
 
@@ -2786,7 +3102,7 @@ with tab_chat:
 
     for _m in st.session_state["chat_msgs"]:
         with st.chat_message(_m["role"]):
-            st.markdown(_m["content"])
+            st.markdown(_safe_md(_m["content"]))
 
     typed = st.chat_input("问一个具体谷子，例如：初音雪未来吧唧多少钱")
     question = typed or st.session_state.pop("pending_q", None)
@@ -2797,6 +3113,8 @@ with tab_chat:
             st.markdown(question)
 
         with st.chat_message("assistant"):
+            _hit_rows, _hit_meta = search_goods_ex(chat_pool, question, top_n=6)
+            render_hit_block(_hit_rows, _hit_meta, question)
             if api_key:
                 try:
                     with st.spinner("正在检索商品库并组织回答…"):
@@ -2809,7 +3127,7 @@ with tab_chat:
                     answer = retrieval_answer(chat_pool, question)
             else:
                 answer = retrieval_answer(chat_pool, question)
-            st.markdown(answer)
+            st.markdown(_safe_md(answer))
 
         st.session_state["chat_msgs"].append({"role": "assistant", "content": answer})
 
@@ -2878,10 +3196,14 @@ with tab5:
 
     st.markdown("**问价助手口径**")
     st.markdown(
-        "- 检索池由淘宝/天猫主样本与 B 站会员购官方渠道合并而成，单品检索不做跨口径加权："
+        "- 检索池由淘宝/天猫主样本与 B 站会员购、千岛、日本官方渠道合并而成，单品检索不做跨口径加权："
         "同一条商品只按所属平台统计，回答时分别标注。\n"
+        "- 检索先把问句拆成「品牌 / 角色 / 造型 / 品类」词组，按命中词组的覆盖面排序："
+        "问句里每个词都对得上的算**同款**，只对上品牌与角色的算**最接近的款**；"
+        "问句里出现但库里一条都没有的词（如「持刀」）会明确告诉用户「库里没有标注该描述的款」，不会用同角色其他款顶替。\n"
+        "- 库里查不到时，助手会联网检索公开网页（Surugaya、樂天、Amazon 等），按渠道给出挂牌价与链接，标注为「网页来源」。\n"
         "- 价格为**采集快照价**，页面与回答均带采集日期，不是实时报价；采集日之后的价格变动不在覆盖范围内。\n"
-        "- 回答中的「行业常识（非本项目采集数据）」为模型补充内容，不得当作本项目采集结果引用。\n"
+        "- 回答中的「模型经验值」为模型补充内容，非本项目采集、非实时，不得当作本项目采集结果引用。\n"
         "- 闲鱼无单品级采集数据，只能引用《2025闲鱼谷子趋势报告》的品类口径，不参与单品比价。"
     )
 
