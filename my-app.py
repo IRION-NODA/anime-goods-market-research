@@ -2014,7 +2014,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab1, tab2, tab3, tab4, tab_shop, tab_chat, tab_bili, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab_shop, tab_bili, tab_chat, tab5 = st.tabs(
     [
         "市场大盘",
         "品类结构",
