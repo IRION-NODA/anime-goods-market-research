@@ -208,9 +208,10 @@ st.markdown(
     [data-testid="stTab"]:nth-child(2) p::before{background-image:url("/app/static/tab_ic_2_category.png");}
     [data-testid="stTab"]:nth-child(3) p::before{background-image:url("/app/static/tab_ic_3_price.png");}
     [data-testid="stTab"]:nth-child(4) p::before{background-image:url("/app/static/tab_ic_4_compare.png");}
-    [data-testid="stTab"]:nth-child(5) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
-    [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
-    [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_7_field.png");}
+    [data-testid="stTab"]:nth-child(5) p::before{background-image:url("/app/static/tab_ic_5_shop.png");}
+    [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
+    [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
+    [data-testid="stTab"]:nth-child(8) p::before{background-image:url("/app/static/tab_ic_7_field.png");}
     /* 选中态：图标落到白色小圆徽章上，压在胶囊上依然清楚 */
     [data-testid="stTab"][aria-selected="true"] p::before{
       background-color:#fff; background-size:86% 86%;
@@ -2013,12 +2014,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab1, tab2, tab3, tab4, tab_chat, tab_bili, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab_shop, tab_chat, tab_bili, tab5 = st.tabs(
     [
         "市场大盘",
         "品类结构",
         "价格分布",
         "格局对比",
+        "商家",
         "问价助手",
         "渠道明细",
         "数据与口径",
@@ -2791,6 +2793,205 @@ with tab4:
         "报告口径 2025Q1 闲鱼国谷交易额为日谷 1.2 倍，交易额差异更多来自销量而非单价。",
         icon="📌",
     )
+
+# ----------------------------------------------------------------------------
+# 商家：只看淘宝、天猫上的真实店铺
+# ----------------------------------------------------------------------------
+with tab_shop:
+    st.markdown("#### 商家：谁在卖谷子")
+    st.caption(
+        "本页只看淘宝、天猫上的第三方店铺——只有这里才有真正的「商家」：有店铺名、有付款人数。"
+        "B站会员购、千岛、日本官方是各平台的官方账号，不算商家，不纳入本页统计。"
+    )
+
+    _sh = f[f["平台"].isin(["淘宝", "天猫"])].copy()
+    if _sh.empty:
+        st.warning("当前筛选条件下没有淘宝/天猫样本，请放宽侧边栏条件。")
+    else:
+        if "店铺" not in _sh.columns:
+            _sh["店铺"] = "未知"
+        _sh["店铺"] = (
+            _sh["店铺"].fillna("未知").astype(str).str.strip().replace("", "未知")
+        )
+
+        def _clean_shop_name(name: str) -> str:
+            """去掉淘宝列表页带进店铺名的角标前缀（回头客X万 / 关注 / N年老店）。"""
+            raw = str(name)
+            t = re.sub(r"^(回头客[\d\.]*万?|关注|[\d]+年老店)\s*", "", raw).strip()
+            t = re.sub(r"^的店\s*", "", t)
+            return t or raw
+
+        _sh["店铺"] = _sh["店铺"].map(_clean_shop_name)
+        if "店铺类型" not in _sh.columns:
+            _sh["店铺类型"] = "未知"
+        _sh["店铺类型"] = (
+            _sh["店铺类型"].fillna("未知").astype(str).str.strip().replace("", "未知")
+        )
+        _sh["销量"] = (
+            pd.to_numeric(_sh["销量"], errors="coerce").fillna(0)
+            if "销量" in _sh.columns
+            else 0
+        )
+
+        _named = _sh[_sh["店铺"] != "未知"]
+        _brand_n = int(_sh["店铺类型"].isin(BRAND_SHOP_TYPES).sum())
+        _brand_rate = _brand_n / max(len(_sh), 1)
+        _max_one = int(_named["店铺"].value_counts().iloc[0]) if len(_named) else 0
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("样本商品数", f"{len(_sh):,} 条")
+        c2.metric("可识别店铺", f"{_named['店铺'].nunique():,} 家")
+        c3.metric("品牌店铺占比", f"{_brand_rate:.1%}")
+        c4.metric("单店最多在售", f"{_max_one:,} 件")
+
+        st.caption(
+            f"淘宝/天猫 {len(_sh):,} 条样本里，{len(_named):,} 条能识别出店铺名；"
+            f"品牌店铺（旗舰/官方/专卖/专营）{_brand_n:,} 条，占 {_brand_rate:.1%}。"
+            "淘宝列表页多数不显示店铺名，这部分主要是天猫贡献的。"
+        )
+
+        # ---- 店铺类型：数量与价格 ----
+        st.markdown("**店铺类型：谁在卖、卖什么价**")
+        _tp = (
+            _sh.groupby("店铺类型", as_index=False)
+            .agg(商品数=("价格", "size"), 中位价=("价格", "median"))
+        )
+        _order = [t for t in [*BRAND_SHOP_TYPES, "其他店铺", "未知"] if t in set(_tp["店铺类型"])]
+        _tp["_o"] = _tp["店铺类型"].map({t: i for i, t in enumerate(_order)})
+        _tp = _tp.sort_values("_o").drop(columns="_o")
+
+        ct1, ct2 = st.columns([1.2, 1])
+        with ct1:
+            fig = px.bar(
+                _tp,
+                x="店铺类型",
+                y="商品数",
+                text="商品数",
+                title="各店铺类型的在售商品数（条）",
+                color="商品数",
+                color_continuous_scale=["#F7D3E1", "#EC6A9C", "#8E2457"],
+            )
+            fig.update_traces(textposition="outside")
+            fig.update_layout(
+                xaxis_title="",
+                yaxis=dict(title="商品数（条）", range=[0, float(_tp["商品数"].max()) * 1.25]),
+                coloraxis_showscale=False,
+                margin=dict(t=60, b=10),
+            )
+            st.plotly_chart(fig, width="stretch")
+        with ct2:
+            fig = px.bar(
+                _tp,
+                x="店铺类型",
+                y="中位价",
+                text="中位价",
+                title="各店铺类型的价格中位数（元/件）",
+                color="中位价",
+                color_continuous_scale=["#E7DAFF", "#A66BEA", "#5B2C86"],
+            )
+            fig.update_traces(texttemplate="%{text:.1f}", textposition="outside")
+            fig.update_layout(
+                xaxis_title="",
+                yaxis=dict(title="中位价（元/件）", range=[0, float(_tp["中位价"].max()) * 1.25]),
+                coloraxis_showscale=False,
+                margin=dict(t=60, b=10),
+            )
+            st.plotly_chart(fig, width="stretch")
+
+        # ---- 在售最多的店铺 ----
+        st.markdown("**在售最多的店铺（按商品数）**")
+        _top = (
+            _named.groupby(["店铺", "店铺类型"], as_index=False)
+            .agg(
+                商品数=("价格", "size"),
+                中位价=("价格", "median"),
+                累计付款人数=("销量", "sum"),
+            )
+            .sort_values("商品数", ascending=False)
+            .head(15)
+        )
+        _top["店铺短名"] = [
+            (s if len(s) <= 16 else s[:15] + "…") for s in _top["店铺"].astype(str)
+        ]
+        st.dataframe(
+            _top.assign(
+                中位价=_top["中位价"].round(1),
+                累计付款人数=_top["累计付款人数"].round(0).astype(int),
+            )[["店铺", "店铺类型", "商品数", "中位价", "累计付款人数"]],
+            hide_index=True,
+            width="stretch",
+        )
+        fig = px.bar(
+            _top.iloc[::-1],
+            x="商品数",
+            y="店铺短名",
+            orientation="h",
+            text="商品数",
+            title="在售商品数最多的 15 家店铺",
+            color="中位价",
+            color_continuous_scale=["#F7D3E1", "#EC6A9C", "#8E2457"],
+        )
+        fig.update_traces(textposition="outside")
+        fig.update_layout(
+            xaxis=dict(title="在售商品数（条）", range=[0, float(_top["商品数"].max()) * 1.2]),
+            yaxis_title="",
+            coloraxis_colorbar=dict(title="中位价<br>（元）"),
+            margin=dict(t=60, b=10),
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption(
+            "颜色代表该店的中位价：同样在售商品数下，颜色越深说明这家店卖得越贵。"
+            "挂牌多不等于卖得好，真正的成交热度看「累计付款人数」一列。"
+        )
+
+        # ---- 店铺 × 品类 价格 ----
+        st.markdown("**在售最多的 12 家店铺 × 品类 价格中位数（元/件）**")
+        _shops12 = _named["店铺"].value_counts().head(12).index.tolist()
+        _hm = (
+            _named[_named["店铺"].isin(_shops12)]
+            .pivot_table(index="店铺", columns="品类", values="价格", aggfunc="median")
+            .reindex(_shops12)
+        )
+        _cats = [c for c in ["吧唧（徽章）", "纸制品", "亚克力制品", "毛绒", "手办", "其他"] if c in _hm.columns]
+        _hm = _hm[_cats]
+        _hm_show = _hm.round(0)
+        _hm_show.index = [
+            (s if len(s) <= 14 else s[:13] + "…") for s in _hm_show.index.astype(str)
+        ]
+        fig = px.imshow(
+            _hm_show,
+            text_auto=".0f",
+            aspect="auto",
+            color_continuous_scale=["#FFF3F8", "#F6A6C2", "#B93F73"],
+        )
+        fig.update_layout(
+            xaxis_title="",
+            yaxis_title="",
+            coloraxis_colorbar=dict(title="元/件"),
+            margin=dict(t=20, b=10),
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption(
+            "空格表示这家店在当前筛选下没有该品类的样本。同一家店内横向比较，"
+            "能看出它主打哪个价位带；跨店竖向比较，能看同一品类的店铺间价差。"
+        )
+
+        # ---- 商家结论 ----
+        _brand_price = _sh.loc[_sh["店铺类型"].isin(BRAND_SHOP_TYPES), "价格"]
+        _other_price = _sh.loc[~_sh["店铺类型"].isin(BRAND_SHOP_TYPES), "价格"]
+        _line = f"品牌店铺 {len(_brand_price):,} 条，中位价 {_brand_price.median():.1f} 元"
+        if len(_other_price):
+            _line += (
+                f"；其他店铺 {len(_other_price):,} 条，中位价 {_other_price.median():.1f} 元"
+            )
+        _line += f"。可识别店铺 {_named['店铺'].nunique():,} 家，其中在售最多的 1 家挂 {_max_one} 件。"
+        st.info(
+            f"**结论（商家）**：{_line}"
+            "品牌店铺由品牌或授权方直营，价格贴近官方定价；其他店铺含个人卖家与非授权经销，"
+            "价格更分散。这也解释了为什么单看「市场有多大」看不出差别——"
+            "同一款谷子在不同店铺能差出好几倍，选对店铺比选对时点更影响到手价。",
+            icon="📌",
+        )
 
 # ----------------------------------------------------------------------------
 # ----------------------------------------------------------------------------
