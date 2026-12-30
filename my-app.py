@@ -2056,7 +2056,7 @@ with tab1:
             )
         )
         fig.update_layout(
-            title="中国谷子经济市场规模与增速（口径：艾媒咨询）",
+            title="中国谷子经济市场规模与增速",
             xaxis=dict(type="category"),
             yaxis=dict(title="市场规模（亿元）"),
             yaxis2=dict(title="增速（%）", overlaying="y", side="right", showgrid=False),
