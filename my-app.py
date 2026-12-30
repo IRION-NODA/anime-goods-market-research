@@ -209,8 +209,8 @@ st.markdown(
     [data-testid="stTab"]:nth-child(3) p::before{background-image:url("/app/static/tab_ic_3_price.png");}
     [data-testid="stTab"]:nth-child(4) p::before{background-image:url("/app/static/tab_ic_4_compare.png");}
     [data-testid="stTab"]:nth-child(5) p::before{background-image:url("/app/static/tab_ic_5_shop.png");}
-    [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
-    [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
+    [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
+    [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
     [data-testid="stTab"]:nth-child(8) p::before{background-image:url("/app/static/tab_ic_7_field.png");}
     /* 选中态：图标落到白色小圆徽章上，压在胶囊上依然清楚 */
     [data-testid="stTab"][aria-selected="true"] p::before{
@@ -2021,8 +2021,8 @@ tab1, tab2, tab3, tab4, tab_shop, tab_chat, tab_bili, tab5 = st.tabs(
         "价格分布",
         "格局对比",
         "商家",
-        "问价助手",
         "渠道明细",
+        "问价助手",
         "数据与口径",
     ]
 )
