@@ -27,9 +27,11 @@ SPEC = {
     "tab_ic_2_category": 96,
     "tab_ic_3_price": 96,
     "tab_ic_4_compare": 96,
+    "tab_ic_5_shop": 96,
     "tab_ic_5_chat": 96,
     "tab_ic_6_channel": 96,
     "tab_ic_7_field": 96,
+    "tab_ic_8_sales": 96,
 }
 QUALITY = 82
 WRAP = 96

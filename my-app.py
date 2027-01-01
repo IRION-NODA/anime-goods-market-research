@@ -212,6 +212,7 @@ st.markdown(
     [data-testid="stTab"]:nth-child(6) p::before{background-image:url("/app/static/tab_ic_6_channel.png");}
     [data-testid="stTab"]:nth-child(7) p::before{background-image:url("/app/static/tab_ic_5_chat.png");}
     [data-testid="stTab"]:nth-child(8) p::before{background-image:url("/app/static/tab_ic_7_field.png");}
+    [data-testid="stTab"]:nth-child(9) p::before{background-image:url("/app/static/tab_ic_8_sales.png");}
     /* 选中态：图标落到白色小圆徽章上，压在胶囊上依然清楚 */
     [data-testid="stTab"][aria-selected="true"] p::before{
       background-color:#fff; background-size:86% 86%;
@@ -1442,6 +1443,101 @@ def web_search(query: str, count: int = 8) -> dict:
         return {"error": f"联网搜索失败：{type(exc).__name__}: {exc}"}
 
 
+def sales_summary(
+    pool: pd.DataFrame,
+    group_by: str = "品类",
+    keyword: str = "",
+    top_n: int = 10,
+) -> dict:
+    """按指定维度汇总淘宝/天猫样本销量与爆款排行（仅统计有付款人数代理的记录）。"""
+    if pool is None or pool.empty:
+        return {"error": "当前商品池为空"}
+    sub = pool.copy()
+    if "热度口径" in sub.columns:
+        sub = sub[sub["热度口径"] == "人付款"]
+    elif "平台" in sub.columns:
+        sub = sub[sub["平台"].isin(["淘宝", "天猫"])]
+    sub["销量"] = pd.to_numeric(sub["热度"] if "热度" in sub.columns else sub.get("销量"), errors="coerce")
+    sub = sub.dropna(subset=["销量", "价格"])
+    if keyword:
+        kw = str(keyword).strip()
+        if kw:
+            m = sub["商品名称"].astype(str).str.contains(re.escape(kw), case=False, na=False)
+            if "品类" in sub.columns:
+                m |= sub["品类"].astype(str).str.contains(re.escape(kw), case=False, na=False)
+            sub = sub[m]
+    if sub.empty:
+        return {"keyword": keyword, "matched": 0, "note": "淘宝/天猫成交样本内没有匹配记录"}
+
+    sub["成交额"] = sub["价格"] * sub["销量"]
+    tot_sales = float(sub["销量"].sum())
+    tot_gmv = float(sub["成交额"].sum())
+    sorted_s = sub["销量"].sort_values(ascending=False).to_numpy()
+    top10_n = max(1, int(np.ceil(len(sorted_s) * 0.1)))
+    top10_share = round(float(sorted_s[:top10_n].sum() / tot_sales * 100), 1) if tot_sales else 0.0
+
+    allowed = {"品类", "IP来源", "平台", "店铺类型", "价格带"}
+    dim = group_by if group_by in allowed else "品类"
+    if dim == "店铺类型":
+        sub["店铺类型"] = sub["店铺"].map(classify_shop) if "店铺" in sub.columns else "未知"
+    elif dim == "价格带":
+        sub["价格带"] = pd.cut(
+            sub["价格"],
+            bins=[0, 20, 50, 100, 200, 500, np.inf],
+            labels=["<20元", "20-50元", "50-100元", "100-200元", "200-500元", "500元+"],
+            right=False,
+        ).astype(str)
+
+    grp = (
+        sub.groupby(dim, as_index=False, observed=False)
+        .agg(
+            商品数=("销量", "size"),
+            总销量=("销量", "sum"),
+            单品中位销量=("销量", "median"),
+            估算成交额=("成交额", "sum"),
+        )
+        .sort_values("总销量", ascending=False)
+    )
+    breakdown = [
+        {
+            dim: str(r[dim]),
+            "商品数": int(r["商品数"]),
+            "总销量": int(round(r["总销量"])),
+            "销量占比_%": round(float(r["总销量"]) / tot_sales * 100, 1) if tot_sales else 0.0,
+            "单品中位销量": round(float(r["单品中位销量"]), 1),
+            "估算成交额_万元": round(float(r["估算成交额"]) / 10000, 2),
+        }
+        for _, r in grp.iterrows()
+    ]
+
+    top_items = [
+        {
+            "商品名称": str(r["商品名称"])[:60],
+            "品类": str(r.get("品类", "")),
+            "IP来源": str(r.get("IP来源", "")),
+            "平台": str(r.get("平台", "")),
+            "店铺": "" if pd.isna(r.get("店铺")) else str(r.get("店铺")),
+            "价格": round(float(r["价格"]), 2),
+            "销量": int(round(float(r["销量"]))),
+            "估算成交额": round(float(r["成交额"]), 1),
+        }
+        for _, r in sub.sort_values("销量", ascending=False).head(min(int(top_n or 10), 20)).iterrows()
+    ]
+    return {
+        "口径": "淘宝/天猫样本内付款人数代理（B站会员购、千岛、日本官方无公开成交量，不计入）",
+        "keyword": keyword,
+        "样本数": int(len(sub)),
+        "总销量": int(round(tot_sales)),
+        "单品中位销量": round(float(sub["销量"].median()), 1),
+        "单品均销量": round(float(sub["销量"].mean()), 1),
+        "估算总成交额_万元": round(tot_gmv / 10000, 2),
+        "Top10%_销量占比_%": top10_share,
+        "分组维度": dim,
+        "分组汇总": breakdown,
+        "销量Top单品": top_items,
+    }
+
+
 TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -1482,6 +1578,30 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "sales_summary",
+            "description": "汇总淘宝/天猫样本的销量结构、头部集中度、各维度（品类/IP来源/平台/店铺类型/价格带）动销表现与销量 Top 爆款，用于回答销量排行、谁卖得最好、国谷与日谷动销差异、哪个价位带最走量等问题。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "group_by": {
+                        "type": "string",
+                        "description": "分组维度，可选：品类、IP来源、平台、店铺类型、价格带，默认「品类」",
+                    },
+                    "keyword": {
+                        "type": "string",
+                        "description": "可选，按商品名或品类过滤关键词，如「原神」「吧唧」；留空查全样本",
+                    },
+                    "top_n": {
+                        "type": "integer",
+                        "description": "返回销量最高的前 N 条单品，默认 10，最大 20",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "web_search",
             "description": "联网检索公开网页，用于本地商品库里查不到、但用户想知道价格行情或商品信息的情况。"
                            "返回网页标题、链接、站点与摘要。",
@@ -1513,7 +1633,7 @@ C. 报告口径：如《2025闲鱼谷子趋势报告》，只有品类级占比�
    - 然后调 web_search（query 用完整商品名+「价格」），按渠道整理：渠道/站点+价格+链接，写明「网页来源」。
 4. web_search 也没结果时，可以用你自己的知识给价格判断，但必须标注「模型经验值，非本项目采集、非实时，需自行核验」，并说明依据（厂牌、系列等级、发售年份）。
 5. 严禁把同角色其他款的价格当成该款价格；严禁把三类来源混算成一个区间。
-6. 用户问结构性/经济性问题（为什么贵、哪个品类赚钱、国谷与日谷差异、供需变化）时，先给判断，再用采集数据的中位数/占比支撑，必要时引报告口径总量。
+6. 用户问结构性/经济性问题（为什么贵、哪个品类赚钱、国谷与日谷差异、供需变化、销量排行/爆款/哪个价位最走量）时，先给判断，优先调 sales_summary 或采集数据的中位数/占比支撑，必要时引报告口径总量。
 7. 三类都查不到时直说数据不足，不编造具体价格。
 
 写法：中文，平实书面语；结构＝先给这款的价格（或先声明库里没有这款）→ 明细 → 来源与口径；不用「大概也许」这类含糊措辞；不要向用户提 exact_matched、top_coverage、missing_terms 这类字段名，改用自然语言（如「库里查不到『持刀』这个描述」）；价格单位写「元」「日元」「港元」等，不要用 $ 符号；控制在 400 字以内。"""
@@ -1580,6 +1700,16 @@ def _run_tool(pool: pd.DataFrame, name: str, args: dict) -> str:
         if name == "price_compare":
             return json.dumps(
                 price_compare(pool, args.get("keyword", ""), top_n=min(int(args.get("top_n", 40) or 40), 60)),
+                ensure_ascii=False,
+            )
+        if name == "sales_summary":
+            return json.dumps(
+                sales_summary(
+                    pool,
+                    group_by=str(args.get("group_by", "品类") or "品类"),
+                    keyword=str(args.get("keyword", "") or ""),
+                    top_n=min(int(args.get("top_n", 10) or 10), 20),
+                ),
                 ensure_ascii=False,
             )
         if name == "web_search":
@@ -1794,6 +1924,100 @@ def price_cross(df: pd.DataFrame) -> pd.DataFrame:
         denom = cross["国谷中位价"].replace(0, np.nan)
         cross["日谷/国谷"] = (cross["日谷中位价"] / denom).round(2)
     return cross
+
+
+SALES_TIER_LABELS = ["0 件", "1–50 件", "51–200 件", "201–1,000 件", "1,001–5,000 件", "5,000+ 件"]
+SALES_TIER_BINS = [-1, 0, 50, 200, 1000, 5000, np.inf]
+PRICE_BAND_LABELS = ["<20 元", "20–50 元", "50–100 元", "100–200 元", "200–500 元", "500 元+"]
+PRICE_BAND_BINS = [0, 20, 50, 100, 200, 500, np.inf]
+
+
+def _clean_shop_label(name) -> str:
+    """去掉淘宝列表页带进店铺名的角标前缀（回头客X万 / 关注 / N年老店）。"""
+    raw = "" if name is None or (isinstance(name, float) and pd.isna(name)) else str(name).strip()
+    if not raw or raw.lower() in ("nan", "none"):
+        return "未知"
+    t = re.sub(r"^(回头客[\d\.]*万?|关注|[\d]+年老店)\s*", "", raw).strip()
+    t = re.sub(r"^的店\s*", "", t)
+    return t or raw
+
+
+@st.cache_data(show_spinner=False)
+def sales_tier_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """按单品销量分档统计商品数、总销量及两者的占比。"""
+    work = df.copy()
+    work["销量档"] = pd.cut(
+        work["销量"], bins=SALES_TIER_BINS, labels=SALES_TIER_LABELS, right=True
+    )
+    g = (
+        work.groupby("销量档", as_index=False, observed=False)
+        .agg(商品数=("销量", "size"), 总销量=("销量", "sum"), 估算成交额=("成交额", "sum"))
+    )
+    n_tot = g["商品数"].sum()
+    s_tot = g["总销量"].sum()
+    g["商品数占比_%"] = g["商品数"] / n_tot * 100 if n_tot else 0.0
+    g["销量占比_%"] = g["总销量"] / s_tot * 100 if s_tot else 0.0
+    return g
+
+
+@st.cache_data(show_spinner=False)
+def sales_pareto(df: pd.DataFrame) -> pd.DataFrame:
+    """生成按单品销量降序排列的帕累托累计占比曲线（含原点）。"""
+    s = df["销量"].sort_values(ascending=False).to_numpy(dtype=float)
+    n = len(s)
+    tot = float(s.sum())
+    if n == 0 or tot <= 0:
+        return pd.DataFrame({"商品累计占比_%": [0.0, 100.0], "销量累计占比_%": [0.0, 0.0]})
+    x = np.concatenate(([0.0], np.arange(1, n + 1) / n * 100.0))
+    y = np.concatenate(([0.0], np.cumsum(s) / tot * 100.0))
+    return pd.DataFrame({"商品累计占比_%": x, "销量累计占比_%": y})
+
+
+@st.cache_data(show_spinner=False)
+def sales_price_band_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """按价格带汇总商品数、总销量、估算成交额及单品中位销量。"""
+    work = df.copy()
+    work["价格带"] = pd.cut(
+        work["价格"], bins=PRICE_BAND_BINS, labels=PRICE_BAND_LABELS, right=False
+    )
+    g = (
+        work.groupby("价格带", as_index=False, observed=False)
+        .agg(
+            商品数=("销量", "size"),
+            总销量=("销量", "sum"),
+            单品中位销量=("销量", "median"),
+            估算成交额=("成交额", "sum"),
+        )
+    )
+    s_tot = g["总销量"].sum()
+    gmv_tot = g["估算成交额"].sum()
+    g["销量占比_%"] = g["总销量"] / s_tot * 100 if s_tot else 0.0
+    g["成交额占比_%"] = g["估算成交额"] / gmv_tot * 100 if gmv_tot else 0.0
+    g["估算成交额_万元"] = g["估算成交额"] / 10000.0
+    return g
+
+
+@st.cache_data(show_spinner=False)
+def sales_group_stats(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    """按指定维度汇总动销指标（商品数、有销量条数、总销量、中位/均销量、成交额与件均价）。"""
+    g = (
+        df.groupby(key, as_index=False)
+        .agg(
+            商品数=("销量", "size"),
+            有销量条数=("销量", lambda s: int((s > 0).sum())),
+            总销量=("销量", "sum"),
+            单品中位销量=("销量", "median"),
+            单品均销量=("销量", "mean"),
+            估算成交额=("成交额", "sum"),
+        )
+    )
+    s_tot = g["总销量"].sum()
+    gmv_tot = g["估算成交额"].sum()
+    g["销量占比_%"] = g["总销量"] / s_tot * 100 if s_tot else 0.0
+    g["成交额占比_%"] = g["估算成交额"] / gmv_tot * 100 if gmv_tot else 0.0
+    g["估算成交额_万元"] = g["估算成交额"] / 10000.0
+    g["件均价_元"] = (g["估算成交额"] / g["总销量"].replace(0, np.nan))
+    return g.sort_values("总销量", ascending=False).reset_index(drop=True)
 
 
 df_all, data_source_note = load_goods()
@@ -2014,7 +2238,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab1, tab2, tab3, tab4, tab_shop, tab_bili, tab_chat, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab_shop, tab_bili, tab_chat, tab5, tab_sales = st.tabs(
     [
         "市场大盘",
         "品类结构",
@@ -2024,6 +2248,7 @@ tab1, tab2, tab3, tab4, tab_shop, tab_bili, tab_chat, tab5 = st.tabs(
         "渠道明细",
         "问价助手",
         "数据与口径",
+        "销量分析",
     ]
 )
 
@@ -3424,6 +3649,456 @@ with tab5:
         mime="text/csv",
         width="stretch",
     )
+
+# ----------------------------------------------------------------------------
+# 销量分析（仅淘宝/天猫真实成交口径：集中度、量价结构、多维动销、爆款榜）
+# ----------------------------------------------------------------------------
+with tab_sales:
+    st.markdown("#### 销量分析：爆款集中度、量价结构与动销对比")
+    st.caption(
+        "口径：本页主统计仅取**淘宝、天猫**样本（以页面付款人数作为销量代理，估算成交额 = 价格 × 销量）。"
+        "B站会员购、千岛、日本官方无公开成交量（主表销量记 0），不混入本页均值、中位数与分档统计，"
+        "以免把「无数据」误算成「零销量」；页尾单独提供官方/社区渠道的热度对照。"
+    )
+
+    _s = (
+        f[f["平台"].isin(["淘宝", "天猫"])].copy()
+        if "平台" in f.columns
+        else f.copy()
+    )
+
+    if _s.empty:
+        st.warning(
+            "当前筛选条件下没有淘宝/天猫样本（B站会员购、千岛与日本官方无公开销量），"
+            "请在左侧放宽平台或其他筛选条件。"
+        )
+    else:
+        _s["销量"] = pd.to_numeric(_s["销量"], errors="coerce").fillna(0).round().astype(int)
+        _s["成交额"] = _s["价格"] * _s["销量"]
+        _s["店铺清洗"] = (
+            _s["店铺"].map(_clean_shop_label) if "店铺" in _s.columns else "未知"
+        )
+        if "店铺类型" not in _s.columns:
+            _s["店铺类型"] = "未知"
+        _s["店铺类型"] = _s["店铺类型"].fillna("未知").astype(str).replace("", "未知")
+
+        _tot_sales = int(_s["销量"].sum())
+        _tot_gmv = float(_s["成交额"].sum())
+        _pos_n = int((_s["销量"] > 0).sum())
+        _med_sales = float(_s["销量"].median())
+        _mean_sales = float(_s["销量"].mean())
+        _max_sales = int(_s["销量"].max())
+        _avg_unit = _tot_gmv / _tot_sales if _tot_sales > 0 else np.nan
+
+        _s_desc = _s["销量"].sort_values(ascending=False).to_numpy(dtype=float)
+        _n10 = max(1, int(np.ceil(len(_s_desc) * 0.1)))
+        _n20 = max(1, int(np.ceil(len(_s_desc) * 0.2)))
+        _top10_share = float(_s_desc[:_n10].sum() / _tot_sales) if _tot_sales > 0 else 0.0
+        _top20_share = float(_s_desc[:_n20].sum() / _tot_sales) if _tot_sales > 0 else 0.0
+
+        # ---- 1. 顶部 KPI ----
+        sc1, sc2, sc3, sc4 = st.columns(4)
+        sc1.metric(
+            "样本总销量",
+            f"{_tot_sales:,} 件",
+            f"有销量 {_pos_n:,} / {len(_s):,} 条",
+            delta_color="off",
+        )
+        sc2.metric(
+            "单品中位 / 均销量",
+            f"{_med_sales:,.0f} / {_mean_sales:,.0f} 件",
+            f"单品最高 {_max_sales:,} 件",
+            delta_color="off",
+        )
+        sc3.metric(
+            "估算总成交额",
+            f"{_tot_gmv / 10000:,.1f} 万元",
+            f"件均价 {_avg_unit:,.1f} 元" if pd.notna(_avg_unit) else "—",
+            delta_color="off",
+        )
+        sc4.metric(
+            "Top 10% 爆款销量占比",
+            f"{_top10_share:.1%}" if _tot_sales > 0 else "—",
+            f"Top 20% 占 {_top20_share:.1%}" if _tot_sales > 0 else "—",
+            delta_color="off",
+        )
+
+        # ---- 2. 销量分布与头部集中度 ----
+        st.markdown("**销量分布与头部集中度（爆款驱动效应）**")
+        _tier_df = sales_tier_stats(_s)
+        _pareto_df = sales_pareto(_s)
+
+        d_l, d_r = st.columns([1.05, 1])
+        with d_l:
+            _tier_melt = _tier_df.melt(
+                id_vars="销量档",
+                value_vars=["商品数占比_%", "销量占比_%"],
+                var_name="口径",
+                value_name="占比_%",
+            )
+            _tier_melt["口径"] = _tier_melt["口径"].replace(
+                {"商品数占比_%": "商品数占比（%）", "销量占比_%": "贡献销量占比（%）"}
+            )
+            fig_tier = px.bar(
+                _tier_melt,
+                x="销量档",
+                y="占比_%",
+                color="口径",
+                barmode="group",
+                text="占比_%",
+                title="各销量档位：商品数占比 vs 贡献销量占比",
+                category_orders={"销量档": SALES_TIER_LABELS},
+                color_discrete_sequence=["#9B6BE8", COLOR_ACTUAL],
+            )
+            fig_tier.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+            fig_tier.update_layout(
+                xaxis_title="",
+                yaxis=dict(
+                    title="占比（%）",
+                    range=[0, max(float(_tier_melt["占比_%"].max()) * 1.25, 10.0)],
+                ),
+                legend=dict(orientation="h", y=1.12, title=""),
+                margin=dict(t=75, b=10),
+            )
+            st.plotly_chart(fig_tier, width="stretch")
+
+        with d_r:
+            fig_par = go.Figure()
+            fig_par.add_trace(
+                go.Scatter(
+                    x=[0, 100],
+                    y=[0, 100],
+                    mode="lines",
+                    name="完全均匀线",
+                    line=dict(color="#C9D2DC", dash="dash", width=1.5),
+                )
+            )
+            fig_par.add_trace(
+                go.Scatter(
+                    x=_pareto_df["商品累计占比_%"],
+                    y=_pareto_df["销量累计占比_%"],
+                    mode="lines",
+                    name="实际累计销量占比",
+                    line=dict(color=COLOR_ACTUAL, width=3),
+                    fill="tozeroy",
+                    fillcolor="rgba(236,106,156,0.14)",
+                )
+            )
+            if _tot_sales > 0:
+                fig_par.add_trace(
+                    go.Scatter(
+                        x=[10.0, 20.0],
+                        y=[_top10_share * 100, _top20_share * 100],
+                        mode="markers+text",
+                        name="关键分位点",
+                        marker=dict(color="#7C5CB0", size=9),
+                        text=[f"Top 10%: {_top10_share:.1%}", f"Top 20%: {_top20_share:.1%}"],
+                        textposition="bottom right",
+                    )
+                )
+            fig_par.update_layout(
+                title="销量帕累托累计曲线（按单品销量由高到低）",
+                xaxis=dict(title="商品累计占比（%）", range=[0, 102]),
+                yaxis=dict(title="销量累计占比（%）", range=[0, 106]),
+                legend=dict(orientation="h", y=1.12, title=""),
+                margin=dict(t=75, b=10),
+            )
+            st.plotly_chart(fig_par, width="stretch")
+
+        st.caption(
+            f"当前筛选样本共 {len(_s):,} 条淘宝/天猫商品：前 10%（{_n10} 条）贡献 {_top10_share:.1%} 的销量，"
+            f"前 20%（{_n20} 条）贡献 {_top20_share:.1%} 的销量；"
+            "曲线越远离灰色虚线，说明销量越向少数头部爆款集中。"
+        )
+
+        # ---- 3. 量价关系：价格带 × 销量与成交额 ----
+        st.markdown("**量价关系：哪个价格带最走量、哪个价格带最扛成交额**")
+        _pb_df = sales_price_band_stats(_s)
+        _s_pos = _s[_s["销量"] > 0].copy()
+
+        p_l, p_r = st.columns([1.05, 1])
+        with p_l:
+            _pb_melt = _pb_df.melt(
+                id_vars="价格带",
+                value_vars=["销量占比_%", "成交额占比_%"],
+                var_name="口径",
+                value_name="占比_%",
+            )
+            _pb_melt["口径"] = _pb_melt["口径"].replace(
+                {"销量占比_%": "销量占比（%）", "成交额占比_%": "成交额占比（%）"}
+            )
+            fig_pb = px.bar(
+                _pb_melt,
+                x="价格带",
+                y="占比_%",
+                color="口径",
+                barmode="group",
+                text="占比_%",
+                title="各价格带：销量占比 vs 成交额占比",
+                category_orders={"价格带": PRICE_BAND_LABELS},
+                color_discrete_sequence=[COLOR_ACTUAL, "#F58518"],
+            )
+            fig_pb.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+            fig_pb.update_layout(
+                xaxis_title="",
+                yaxis=dict(
+                    title="占比（%）",
+                    range=[0, max(float(_pb_melt["占比_%"].max()) * 1.25, 10.0)],
+                ),
+                legend=dict(orientation="h", y=1.12, title=""),
+                margin=dict(t=75, b=10),
+            )
+            st.plotly_chart(fig_pb, width="stretch")
+
+        with p_r:
+            if _s_pos.empty:
+                st.caption("当前筛选样本销量均为 0，无法绘制价格–销量双对数散点图。")
+            else:
+                fig_sc = px.scatter(
+                    _s_pos,
+                    x="价格",
+                    y="销量",
+                    color="品类",
+                    log_x=True,
+                    log_y=True,
+                    opacity=0.72,
+                    hover_data={
+                        "商品名称": True,
+                        "平台": True,
+                        "IP来源": True,
+                        "店铺清洗": True,
+                        "价格": ":.1f",
+                        "销量": ":,",
+                    },
+                    title="单品价格 vs 销量散点图（双对数轴，仅含销量>0）",
+                )
+                fig_sc.update_layout(
+                    xaxis_title="价格（元/件，对数轴）",
+                    yaxis_title="销量（件，对数轴）",
+                    legend=dict(orientation="h", y=-0.20, title=""),
+                    margin=dict(t=60, b=70),
+                )
+                st.plotly_chart(fig_sc, width="stretch")
+
+        # Spearman 量价秩相关检验（可选依赖 scipy）
+        if len(_s_pos) >= 5 and _s_pos["价格"].nunique() > 1 and _s_pos["销量"].nunique() > 1:
+            try:
+                from scipy.stats import spearmanr
+
+                _rho, _sp_p = spearmanr(_s_pos["价格"], _s_pos["销量"])
+                if pd.notna(_rho) and pd.notna(_sp_p):
+                    if _sp_p < 0.05:
+                        _dir = "负相关（单价越低、销量越高）" if _rho < 0 else "正相关（高价款反而销量更高）"
+                        _sig = f"显著{_dir}"
+                    else:
+                        _sig = "样本内未见显著单调相关（销量更多受 IP 热度与品类驱动，而非单价本身）"
+                    st.caption(
+                        f"量价 Spearman 秩相关检验（仅含销量>0，n={len(_s_pos)}）："
+                        f"ρ = {_rho:.3f}，p = {_sp_p:.4f} → {_sig}。"
+                    )
+            except ImportError:
+                pass
+
+        st.dataframe(
+            _pb_df[
+                ["价格带", "商品数", "总销量", "销量占比_%", "单品中位销量", "估算成交额_万元", "成交额占比_%"]
+            ].round(1),
+            hide_index=True,
+            width="stretch",
+        )
+
+        # ---- 4. 多维动销对比 ----
+        st.markdown("**多维动销对比：不同维度的单品销量分布与总量占比**")
+        _dim_opts = [c for c in ["IP来源", "品类", "平台", "店铺类型"] if c in _s.columns]
+        _dim = st.radio("选择对比维度", _dim_opts, horizontal=True, key="sales_dim")
+        _grp_df = sales_group_stats(_s, _dim)
+        _dim_order = _grp_df[_dim].astype(str).tolist()
+
+        g_l, g_r = st.columns([1.15, 1])
+        with g_l:
+            if _s_pos.empty:
+                st.caption("当前筛选样本销量均为 0，无法绘制单品销量箱线图。")
+            else:
+                fig_box = px.box(
+                    _s_pos,
+                    x=_dim,
+                    y="销量",
+                    color=_dim,
+                    points="outliers",
+                    category_orders={_dim: _dim_order},
+                    title=f"各{_dim}单品销量分布（对数轴，仅含销量>0）",
+                )
+                fig_box.update_yaxes(type="log", title_text="单品销量（件，对数轴）")
+                fig_box.update_xaxes(title_text="")
+                fig_box.update_layout(showlegend=False, margin=dict(t=60, b=10))
+                st.plotly_chart(fig_box, width="stretch")
+
+        with g_r:
+            _grp_rev = _grp_df.iloc[::-1].copy()
+            fig_g = px.bar(
+                _grp_rev,
+                x="总销量",
+                y=_dim,
+                orientation="h",
+                text="销量占比_%",
+                color="单品中位销量",
+                color_continuous_scale=["#F7D3E1", "#EC6A9C", "#8E2457"],
+                title=f"各{_dim}总销量（颜色 = 单品中位销量）",
+            )
+            fig_g.update_traces(texttemplate="%{text:.1f}%", textposition="outside")
+            fig_g.update_layout(
+                xaxis=dict(
+                    title="总销量（件）",
+                    range=[0, max(float(_grp_df["总销量"].max()) * 1.25, 10.0)],
+                ),
+                yaxis_title="",
+                coloraxis_colorbar=dict(title="中位销量<br>（件）"),
+                margin=dict(t=60, b=10),
+            )
+            st.plotly_chart(fig_g, width="stretch")
+
+        st.dataframe(
+            _grp_df[
+                [
+                    _dim, "商品数", "有销量条数", "总销量", "销量占比_%",
+                    "单品中位销量", "单品均销量", "估算成交额_万元", "件均价_元",
+                ]
+            ].round(1),
+            hide_index=True,
+            width="stretch",
+        )
+        st.caption(
+            "左图箱线图因采用对数轴仅绘制销量 > 0 的商品；右图与上表包含全部淘宝/天猫筛选样本（含销量为 0 的条目）。"
+        )
+
+        # ---- 5. 爆款 Top 榜 + 导出 ----
+        st.markdown("**爆款商品排行（Top 15）**")
+        _rank_mode = st.radio(
+            "排序口径",
+            ["按销量（付款人数）", "按估算成交额（元）"],
+            horizontal=True,
+            key="sales_rank_by",
+        )
+        _rank_col = "销量" if _rank_mode.startswith("按销量") else "成交额"
+        _top15 = _s.sort_values(_rank_col, ascending=False).head(15).copy()
+        _top15["短名"] = [
+            f"{i + 1}. " + (t if len(t) <= 22 else t[:21] + "…")
+            for i, t in enumerate(_top15["商品名称"].astype(str))
+        ]
+
+        fig_top = px.bar(
+            _top15.iloc[::-1],
+            x=_rank_col,
+            y="短名",
+            orientation="h",
+            color="品类",
+            text=_rank_col,
+            title=f"样本内 {_rank_mode} Top 15 商品",
+            hover_data={
+                "商品名称": True,
+                "平台": True,
+                "IP来源": True,
+                "店铺清洗": True,
+                "价格": ":.1f",
+                "销量": ":,",
+                "成交额": ":,.0f",
+            },
+        )
+        fig_top.update_traces(
+            texttemplate="%{text:,.0f}" if _rank_col == "销量" else "¥%{text:,.0f}",
+            textposition="outside",
+        )
+        _xmax = float(_top15[_rank_col].max()) if not _top15.empty else 10.0
+        fig_top.update_layout(
+            xaxis=dict(
+                title="销量（件）" if _rank_col == "销量" else "估算成交额（元）",
+                range=[0, max(_xmax * 1.24, 10.0)],
+            ),
+            yaxis_title="",
+            legend=dict(orientation="h", y=1.10, title=""),
+            height=480,
+            margin=dict(t=75, b=10),
+        )
+        st.plotly_chart(fig_top, width="stretch")
+
+        _top_tbl = _top15.copy()
+        _top_tbl["商品名称"] = _top_tbl["商品名称"].astype(str).str.slice(0, 44)
+        _top_tbl["店铺"] = _top_tbl["店铺清洗"]
+        _top_tbl["估算成交额（元）"] = _top_tbl["成交额"].round(0).astype(int)
+        if "链接" not in _top_tbl.columns:
+            _top_tbl["链接"] = ""
+        st.dataframe(
+            _top_tbl[
+                ["商品名称", "品类", "IP来源", "平台", "店铺", "价格", "销量", "估算成交额（元）", "链接"]
+            ],
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "价格": st.column_config.NumberColumn("价格（元）", format="%.1f"),
+                "销量": st.column_config.NumberColumn("销量（件）", format="%d"),
+                "估算成交额（元）": st.column_config.NumberColumn("估算成交额（元）", format="%d"),
+                "链接": st.column_config.LinkColumn("商品链接", display_text="打开"),
+            },
+        )
+
+        _export_cols = [
+            c for c in ["商品名称", "品类", "IP来源", "平台", "店铺清洗", "店铺类型", "价格", "销量", "成交额", "采集日期"]
+            if c in _s.columns
+        ]
+        st.download_button(
+            "⬇ 下载淘宝/天猫销量明细（按当前排序，CSV）",
+            _s.sort_values(_rank_col, ascending=False)[_export_cols]
+            .rename(columns={"店铺清洗": "店铺", "成交额": "估算成交额"})
+            .to_csv(index=False)
+            .encode("utf-8-sig"),
+            file_name="sales_analysis.csv",
+            mime="text/csv",
+        )
+
+        # ---- 非成交渠道热度对照（不混算） ----
+        _non_sales = f[~f["平台"].isin(["淘宝", "天猫"])].copy() if "平台" in f.columns else pd.DataFrame()
+        if not _non_sales.empty and "想要人数" in _non_sales.columns and _non_sales["想要人数"].notna().any():
+            with st.expander("对照：B站会员购 / 千岛的社区热度 Top 10（非成交口径，不计入上方销量）"):
+                st.caption(
+                    "「想要人数」仅反映收藏/种草意愿，与淘宝/天猫的「付款人数」口径不同，不可直接相加或换算。"
+                )
+                _hot = (
+                    _non_sales.dropna(subset=["想要人数"])
+                    .sort_values("想要人数", ascending=False)
+                    .head(10)
+                    .copy()
+                )
+                _hot["想要人数"] = _hot["想要人数"].round(0).astype(int)
+                _hcols = [c for c in ["商品名称", "平台", "品类", "IP来源", "价格", "想要人数"] if c in _hot.columns]
+                st.dataframe(_hot[_hcols], hide_index=True, width="stretch")
+
+        # ---- 动态结论 ----
+        _pb_top_s = _pb_df.sort_values("总销量", ascending=False).iloc[0]
+        _pb_top_g = _pb_df.sort_values("估算成交额", ascending=False).iloc[0]
+        _ip_df = sales_group_stats(_s, "IP来源")
+        _cat_df = sales_group_stats(_s, "品类")
+        _concl_parts = [
+            f"当前筛选样本内淘宝/天猫共 {len(_s):,} 条，总销量 {_tot_sales:,} 件、"
+            f"估算成交额 {_tot_gmv / 10000:,.1f} 万元；单品中位销量仅 {_med_sales:,.0f} 件，"
+            f"而均值达 {_mean_sales:,.0f} 件，Top 10% 商品吃掉了 {_top10_share:.1%} 的销量，呈典型「少数爆款驱动」格局",
+            f"量价方面，「{_pb_top_s['价格带']}」最走量（占销量 {_pb_top_s['销量占比_%']:.1f}%），"
+            f"而「{_pb_top_g['价格带']}」贡献了最高成交额（占成交额 {_pb_top_g['成交额占比_%']:.1f}%）",
+        ]
+        _dom_row = _ip_df[_ip_df["IP来源"] == "国谷"]
+        _imp_row = _ip_df[_ip_df["IP来源"] == "日谷"]
+        if not _dom_row.empty and not _imp_row.empty:
+            _dm_s = float(_dom_row["单品中位销量"].iloc[0])
+            _im_s = float(_imp_row["单品中位销量"].iloc[0])
+            _concl_parts.append(
+                f"IP 动销方面，国谷单品中位销量 {_dm_s:,.0f} 件（总销量占比 {float(_dom_row['销量占比_%'].iloc[0]):.1f}%），"
+                f"日谷单品中位销量 {_im_s:,.0f} 件（总销量占比 {float(_imp_row['销量占比_%'].iloc[0]):.1f}%）"
+            )
+        if not _cat_df.empty:
+            _best_cat = _cat_df.sort_values("单品中位销量", ascending=False).iloc[0]
+            _concl_parts.append(
+                f"品类单品动销以「{_best_cat['品类']}」中位销量最高（{_best_cat['单品中位销量']:,.0f} 件）"
+            )
+        st.info("**结论（销量分析）**：" + "；".join(_concl_parts) + "。以上均为样本内统计，不外推总体。", icon="📌")
 
 st.divider()
 st.caption(
